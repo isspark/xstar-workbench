@@ -1,7 +1,7 @@
 {
-  "productName":"XStar Desktop","identifier":"com.xstar.desktop","version":"0.29.0",
+  "productName":"XStar Desktop","identifier":"com.xstar.desktop","version":"0.32.0",
   "build":{"frontendDist":"../../../dist","devUrl":"http://127.0.0.1:5173","beforeDevCommand":"pnpm dev","beforeBuildCommand":"pnpm build"},
   "app":{"windows":[{"label":"main","title":"XStar Desktop","decorations":false,"transparent":true,"resizable":false,"maximizable":false,"shadow":false,"skipTaskbar":true,"alwaysOnBottom":true,"focus":false,"visible":false},
     {"label":"panel","url":"index.html?panel","title":"XStar · 开始","decorations":false,"transparent":true,"shadow":false,"resizable":true,"center":true,"width":816,"height":642,"minWidth":490,"minHeight":390,"focus":false,"visible":false}],"security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'"}},
-  "bundle":{"active":true,"targets":["nsis"],"icon":["icon.ico","icon.png"]}
+  "bundle":{"active":true,"targets":["nsis"],"icon":["icon.ico","icon.png"],"resources":["resources/OpenHardwareMonitor_x64.exe","resources/OpenHardwareMonitor-NOTICE.txt"]}
 }

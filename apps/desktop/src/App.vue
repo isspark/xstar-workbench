@@ -46,7 +46,10 @@ function cancelPage(event:Event){
   if(pageHistory.value.length){event.preventDefault();void backPage()}
 }
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
-type Metric={cpu:number;memory_used:number;memory_total:number;gpus:{name:string;usage?:number;temperature?:number;memory_used:number;memory_total:number}[];temperatures:{name:string;temperature:number}[]}
+type Temperature={name:string;kind:string;temperature:number}
+type Gpu={name:string;usage?:number;temperature?:number;memory_used:number;memory_total:number}
+type Metric={cpu:number;memory_used:number;memory_total:number;gpus:Gpu[];temperatures:Temperature[]}
+type ChartSeries={key:string;label:string;title?:string;value?:number;data:number[]}
 type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean}
 const titles={launcher:'开始',group:'整理应用',metrics:'系统资源',ai:'新建 AI 会话',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,group:Layers,metrics:Activity,ai:Sparkles,plugins:Blocks,settings:Settings,windows:AppWindow}
@@ -71,7 +74,7 @@ async function toggleKeys(enabled:boolean){
   keysEnabled.value=enabled
   localStorage.setItem('xstar-hotkeys',enabled?'on':'off')
 }
-const now=ref(new Date()), samples=ref<number[][]>([[],[],[]]), memory=ref('采集中…'), gpus=ref<Metric['gpus']>([]), temperatures=ref<Metric['temperatures']>([])
+const now=ref(new Date()), history=ref<Record<string,number[]>>({}), memory=ref('采集中…'), gpus=ref<Metric['gpus']>([]), temperatures=ref<Metric['temperatures']>([])
 const project=ref(''), newPath=ref(''), projects=ref<string[]>([]), tool=ref('')
 const tools=computed(()=>plugins.value.filter(p=>['opencode','codex'].includes(p.id)&&p.enabled))
 const recent=ref<[string,string][]>([])
@@ -196,11 +199,54 @@ function sample(m:Metric){
   memory.value=`${gb(m.memory_used)} / ${gb(m.memory_total)} GB`
   gpus.value=m.gpus??[]
   temperatures.value=m.temperatures??[]
-  const values=[m.cpu,100*m.memory_used/m.memory_total,m.gpus?.length?Math.max(...m.gpus.map(g=>g.usage??0)):undefined]
-  samples.value=values.map((v,i)=>v==null?samples.value[i]:[...samples.value[i].slice(-43),Math.min(100,Math.max(0,v))])
+  const next:Record<string,number[]>={}
+  const push=(key:string,value:number|undefined)=>{
+    if(value==null){next[key]=history.value[key]??[];return}
+    next[key]=[...(history.value[key]??[]).slice(-43),Math.min(100,Math.max(0,value))]
+  }
+  push('cpu',m.cpu)
+  push('memory',100*m.memory_used/m.memory_total)
+  ;(m.gpus??[]).forEach((gpu,i)=>push(`gpu-${i}`,gpu.usage))
+  history.value=next
 }
+const latest=(key:string)=>history.value[key]?.at(-1)
+const metricSeries=computed<ChartSeries[]>(()=>{
+  const rows:ChartSeries[]=[
+    {key:'cpu',label:'CPU',value:latest('cpu'),data:history.value.cpu??[]},
+    {key:'memory',label:'内存',value:latest('memory'),data:history.value.memory??[]},
+  ]
+  if(!gpus.value.length)rows.push({key:'gpu-0',label:'GPU',data:[]})
+  gpus.value.forEach((gpu,i)=>rows.push({
+    key:`gpu-${i}`,
+    label:gpus.value.length>1?`GPU${i+1}`:'GPU',
+    title:[gpu.name,gpu.temperature==null?undefined:`${Math.round(gpu.temperature)} °C`].filter(Boolean).join(' · '),
+    value:gpu.usage,
+    data:history.value[`gpu-${i}`]??[]
+  }))
+  return rows
+})
 const gpuName=computed(()=>gpus.value.length?gpus.value.map(g=>g.name).join(' · '):'未检测到 GPU')
-const temperatureSummary=computed(()=>temperatures.value.length?temperatures.value.map(t=>`${t.name} ${Math.round(t.temperature)} °C`).join(' · '):'不可用')
+const coreTemperatures=computed(()=>{
+  const labels:[string,string][]=[['cpu','CPU'],['memory','内存'],['gpu','GPU'],['motherboard','主板']]
+  return labels.map(([kind,label])=>{
+    const list=temperatures.value.filter(t=>t.kind===kind).sort((a,b)=>b.temperature-a.temperature)
+    return {kind,label,list,text:list.length?list.map(t=>`${t.name} ${Math.round(t.temperature)} °C`).join(' · '):'不可用'}
+  })
+})
+const temperatureChips=computed(()=>coreTemperatures.value.map(row=>({
+  key:row.kind,label:row.label,value:row.list.length?row.list.map(t=>`${Math.round(t.temperature)} °C`).join(' / '):'—'
+})))
+const temperatureHint=computed(()=>!temperatures.value.some(t=>t.kind==='cpu')||!temperatures.value.some(t=>t.kind==='memory'))
+async function installTemperatureSensor(){
+  if(busy.value)return
+  busy.value=true
+  try{
+    await invoke('install_temperature_sensor')
+    toast('温度组件已安装并启动，正在读取传感器')
+    window.setTimeout(()=>{void invoke<Metric>('system_metrics').then(sample).catch(()=>{})},6000)
+  }catch(e){report(e)}
+  finally{busy.value=false}
+}
 async function refresh(){
   const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
   plugins.value=list
@@ -449,7 +495,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     <div class="right">
       <section v-if="active('monitor')" data-card="monitor">
         <h3><Activity/>系统资源<button aria-label="资源详情" @click="openPage('metrics')"><Ellipsis/></button></h3>
-        <div class="card-body"><ResourceChart :samples="samples"/></div>
+        <div class="card-body"><ResourceChart :series="metricSeries"/><div class="metric-temps"><span v-for="t in temperatureChips" :key="t.key">{{t.label}} {{t.value}}</span></div></div>
         <button class="card-grip" aria-label="调整系统资源卡片大小"></button>
       </section>
       <i v-if="active('monitor')" aria-hidden="true" class="card-space"></i>
@@ -527,9 +573,10 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         <GroupManager v-if="panelOpen" :key="group" :initial="group" :cards="cards" :pins="pins" :can-edit="active('apps')" :dock="active('dock')" :busy="busy" :save="saveLayout" @customize="openStudio(4)" @plugins="openPage('plugins')" @done="modal?.close()"/>
       </template>
       <div v-else-if="page==='metrics'" class="panel-content">
-         <ResourceChart :samples="samples"/><p>每 2 秒刷新 · {{gpuName}}</p><div class="row">内存 {{memory}}</div>
-         <div v-for="(g,i) in gpus" :key="g.name+i" class="row">GPU {{i+1}} {{g.name}} · {{g.temperature==null?'温度不可用':`${Math.round(g.temperature)} °C`}} · 显存 {{g.memory_total?`${(g.memory_used/1024**3).toFixed(1)} / ${(g.memory_total/1024**3).toFixed(1)} GB`:'不可用'}}</div>
-         <div class="row">核心部件温度 {{temperatureSummary}}</div>
+         <ResourceChart :series="metricSeries"/><p>每 2 秒刷新 · {{gpuName}}</p><div class="row">内存 {{memory}}</div>
+         <div v-for="(g,i) in gpus" :key="g.name+i" class="row">GPU {{i+1}} {{g.name}} · 使用率 {{g.usage==null?'不可用':`${Math.round(g.usage)}%`}} · {{g.temperature==null?'温度不可用':`${Math.round(g.temperature)} °C`}} · 显存 {{g.memory_total?`${(g.memory_used/1024**3).toFixed(1)} / ${(g.memory_total/1024**3).toFixed(1)} GB`:'不可用'}}</div>
+         <div v-for="row in coreTemperatures" :key="row.kind" class="row">{{row.label}}温度 {{row.text}}</div>
+         <template v-if="temperatureHint"><p>CPU、内存温度需要 OpenHardwareMonitor 硬件传感器支持。组件会随登录自动启动，首次安装需管理员授权。</p><button class="new" :disabled="busy" @click="installTemperatureSensor"><Activity/>安装温度组件</button></template>
       </div>
       <div v-else-if="page==='ai'" class="panel-content">
         <p>工作目录</p>

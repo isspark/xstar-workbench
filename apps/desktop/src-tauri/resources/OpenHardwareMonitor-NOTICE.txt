@@ -1,0 +1,5 @@
+﻿OpenHardwareMonitor (x64) - https://github.com/HardwareMonitor/OpenHardwareMonitor
+Copyright (C) OpenHardwareMonitor and Contributors. Partial Copyright (C) Michael Moller and Contributors.
+Licensed under the Mozilla Public License, v. 2.0: https://mozilla.org/MPL/2.0/
+Source code: https://github.com/HardwareMonitor/OpenHardwareMonitor
+The unmodified upstream OpenHardwareMonitor_x64.exe release 3.0.9833 is redistributed with XStar Desktop.

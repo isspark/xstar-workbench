@@ -1,6 +1,9 @@
 /* Keep the shared prototype geometry when the user has no session history. */
 .empty-sessions { display:grid; place-items:center; height:100px; margin:0; opacity:.72 }
 .metric b { font-variant-numeric:tabular-nums }
+.metric > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.metric-temps { display:flex; flex-wrap:wrap; gap:2px 12px; margin-top:6px; font-size:11px; line-height:1.5; opacity:.78 }
+.metric-temps span { white-space:nowrap; font-variant-numeric:tabular-nums }
 .metric .chart { min-width:0 }
 .metric .chart path { stroke-width:1.6 }
 .grid button { overflow-wrap:anywhere; min-width:0 }
