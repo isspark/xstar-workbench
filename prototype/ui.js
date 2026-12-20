@@ -1,13 +1,9 @@
-const $=q=>document.querySelector(q), icon=n=>`<i data-lucide="${n}"></i>`, btn=(action,text,title='',cls='')=>`<button class="${cls}" data-action="${action}" ${title?`title="${title}" aria-label="${title}"`:''}>${text}</button>`
-const themes=['暮光紫','冰川蓝','松石绿','琥珀金','月光灰'], colors=['#baabff','#85d9ff','#85f6c4','#ffc181','#e4e9fa'],filters=['none','hue-rotate(-46deg)','hue-rotate(-99deg)','hue-rotate(134deg) saturate(.8)','grayscale(.95)'],layouts=['双翼','镜像','聚焦'],styles=['流光玻璃','深空终端','云雾白瓷']
 const apps=['VS Code','GitHub','Docker','Postman','Git','终端','Chrome','Figma','Notion','Slack','Firefox','Blender'],assets=['vscode','github','docker','postman','git','','chrome','figma','notion','slack','firefox','blender']
-const logo=`<svg class="logo" viewBox="0 0 40 40"><path fill="currentColor" d="M2 3Q20 16 35 1Q23 20 39 36Q20 24 3 39Q16 20 2 3"/><path fill="#171635" d="M0 30L40 8 23 22Z"/></svg>`
 const plugins=['应用分组','系统资源','AI 工作空间','Dock 任务栏','桌面时钟','OpenCode','Codex','DeepSeek Harness'], tools=plugins.slice(5)
 let state={theme:[0,0,0],saved:[],enabled:[1,1,1,1,1,1,1,0],groups:[[0,1,2,3,4,5],[6,7,8,9,10,11]],dock:[6,0,5,7,8,9],recent:[[0,0],[1,1]],projects:['D:\\Project\\Xstar-desktop','D:\\Project\\Nebula-Web']}
 try{Object.assign(state,JSON.parse(localStorage.xstar1))}catch{}
-const s=state,on=s.enabled,dlg=$('dialog'),esc=v=>v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),groupNames=['开发工具','日常应用','Dock 任务栏']
-let page='',draft,group=0,project=0,tool=0,timer,quiet=false
-function toast(text){$('output').textContent=text;clearTimeout(timer);timer=setTimeout(()=>$('output').textContent='',2600)}
+const s=state,on=s.enabled,groupNames=['开发工具','日常应用','Dock 任务栏']
+let page='',group=0,project=0,tool=0,quiet=false
 function save(){try{localStorage.xstar1=JSON.stringify(s)}catch{toast('当前浏览器仅临时保存')}}
 const appIcon=i=>`<span class="app a${i}">${i===5?icon('terminal'):`<img src="assets/${assets[i]}.svg" alt="">`}</span>`
 function pins(list,dock=false){return list.map(i=>btn('app:'+i,appIcon(i)+(dock?'':apps[i]),apps[i])).join('')}
@@ -48,7 +44,6 @@ function render(){theme();$('#desk').innerHTML=`
  <div class="right">${on[1]?`<section>${head('activity','系统资源','metrics','资源详情')}${metrics()}</section>`:''}${on[2]?`<section>${head('sparkles','AI 工作空间','ai','新建会话')}${recent()||'<p>暂无最近会话</p>'}${btn('ai',icon('plus')+'新建会话','','new')}</section>`:''}</div></main>
  ${dockBar()}`;enableDockEdit($('#desk footer'));clock();place(s.theme);lucide.createIcons()}
 function options(labels,value,cmd){return `<div class="choices">${labels.map((l,i)=>btn(cmd+':'+i,l,'',i===value?'active':'')).join('')}</div>`}
-function modal(title,content){dlg.innerHTML=`<h2>${title}${btn('close',icon('x'),'关闭')}</h2>${content}`;if(!dlg.open)dlg.showModal();lucide.createIcons()}
 function manage(){const list=group===2?s.dock:s.groups[group];modal('整理应用',options(groupNames,group,'group')+'<p>点击添加或移除，按添加顺序排列</p><div class="grid picker">'+apps.map((v,i)=>btn('pin:'+i,appIcon(i)+v+(list.includes(i)?icon('check'):''),'',list.includes(i)?'chosen':'')).join('')+'</div>'+btn('close','完成','','new'))}
 function pluginsPage(){modal('插件中心','<small>官方插件 · 原型预览</small>'+plugins.map((v,i)=>`<div class="row">${v}${btn('toggle:'+i,on[i]?'已启用':on[i]===0?'启用':'安装','',on[i]?'chosen':'')}${on[i]!=null?btn('remove:'+i,icon('trash-2'),'卸载'):''}</div>`).join(''))}
 function ai(){const available=tools.map((_,i)=>i).filter(i=>on[i+5]===1);if(!available.includes(tool))tool=available[0];modal('新建 AI 会话',`<p>工作目录</p>${s.projects.map((p,i)=>btn('project:'+i,icon('folder')+esc(p),'','path '+(project===i?'chosen':''))).join('')}<form><input required placeholder="输入项目路径" maxlength="180">${btn('add',icon('plus'),'添加项目')}</form><p>编程工具</p><div class="choices">${available.map(t=>btn('tool:'+t,tools[t],'',t===tool?'active':'')).join('')||btn('plugins','去启用适配器')}</div><p>交互预览，不会实际执行命令。</p>${available.length?btn('start',icon('terminal')+'启动会话','','new'):''}`)}

@@ -1,50 +1,549 @@
 <script setup lang="ts">
-import {computed, onMounted, onUnmounted, ref} from 'vue'
+import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {listen, type UnlistenFn} from '@tauri-apps/api/event'
-import {Activity, Blocks, ChevronRight, Code2, Folder, LayoutGrid, Monitor, Palette, Plus, Search, Settings, Sparkles, SquareTerminal, Terminal, X} from 'lucide-vue-next'
-type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;requires:string[];description:string}
-type Metric={cpu:number;memory_used:number;memory_total:number;stale:boolean}
-const apps=[['VS Code','vscode'],['GitHub','github'],['Docker','docker'],['Postman','postman'],['Git','git'],['终端','terminal'],['Chrome','chrome'],['Figma','figma'],['Notion','notion'],['Slack','slack'],['Firefox','firefox'],['Blender','blender']]
-const cfg=ref<any>({enabled:{},pins:[],groups:{},projects:[],tools:{},recent:[],theme:{}})
-const plugins=ref<Plugin[]>([]), metric=ref<Metric>({cpu:0,memory_used:0,memory_total:0,stale:true}), dialog=ref<'launcher'|'plugins'|'settings'|'ai'|null>(null), query=ref(''),project=ref(''),tool=ref('opencode'),error=ref(''),quiet=ref(false)
-let stop:UnlistenFn|undefined
-const mb=(n:number)=>`${(n/1024/1024/1024).toFixed(1)} GB`
-const cpu= computed(()=>Math.round(metric.value.cpu))
-const memory= computed(()=>metric.value.memory_total?Math.round(metric.value.memory_used/metric.value.memory_total*100):0)
-const projectName=(p:string)=>p.split(/[\\/]/).pop()||p
-async function refresh(){try{const [p,c,m]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<any>('get_config'),invoke<Metric>('system_metrics')]);plugins.value=p;cfg.value=c;metric.value=m;project.value=c.projects?.[0]||''}catch(e){error.value=String(e)}}
-async function toggle(p:Plugin){try{error.value='';plugins.value=await invoke<Plugin[]>('set_plugin',{id:p.id,op:p.installed?(p.enabled?'disable':'enable'):'install'});await refresh()}catch(e){error.value=String(e)}}
-async function remove(p:Plugin){try{plugins.value=await invoke<Plugin[]>('set_plugin',{id:p.id,op:'remove'});await refresh()}catch(e){error.value=String(e)}}
-async function launch(path:string){try{await invoke('launch_app',{path});dialog.value=null}catch(e){error.value=String(e)}}
-async function launchAi(){try{error.value='';await invoke('launch_ai',{request:{project:project.value,tool:tool.value}});dialog.value=null;await refresh()}catch(e){error.value=String(e)}}
-async function editor(){try{await invoke('open_editor')}catch(e){error.value=String(e)}}
-function iconAsset(key:string){return key==='terminal'?undefined:`/assets/${key}.svg`}
-function longPress(){window.dispatchEvent(new CustomEvent('dock-edit'))}
-onMounted(async()=>{await refresh();stop=await listen<Metric>('metrics',e=>metric.value=e.payload)})
-onUnmounted(()=>stop?.())
+import {listen,type UnlistenFn} from '@tauri-apps/api/event'
+import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,Palette,Plus,Settings,Sparkles,SquareTerminal,Terminal,X,AppWindow} from 'lucide-vue-next'
+import {getCurrentWindow} from '@tauri-apps/api/window'
+import {isFileKey,refreshFiles} from './fileLibrary'
+import ControlCenter from './ControlCenter.vue'
+import {ChevronUp,Bell,SlidersHorizontal} from 'lucide-vue-next'
+import TrayPanel from './TrayPanel.vue'
+import {usePageWindow} from './pageWindow'
+import ResourceChart from './ResourceChart.vue'
+import DesktopFiles from './DesktopFiles.vue'
+import {useResident} from './resident'
+import {apps,useDockTasks,useThumbnails,dockLabel,dockMenu,setPin,type DockItem,type Task} from './dockTasks'
+import StartMenu from './StartMenu.vue'
+import GroupManager from './GroupManager.vue'
+import ProgramIcon from './ProgramIcon.vue'
+import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
+
+// Shared classic scripts own the canvas and workshop; Vue owns the live widgets.
+declare function initStudio(active:unknown, persist:(theme:unknown)=>Promise<void>,done?:(applied:boolean)=>void):void
+declare function updateStudioTheme(active:unknown,broadcast?:boolean):void
+declare function leave(apply:boolean):void
+declare function studio(tab?:number):void
+declare function theme():void
+declare function toast(message:string):void
+declare const logo:string
+const brand=logo
+const native=getCurrentWindow(),isPanel=native.label==='panel'
+const {present}=usePageWindow()
+document.body.classList.toggle('native-panel',isPanel)
+const channel=new BroadcastChannel('xstar-pages')
+const edges=['North','South','East','West','NorthWest','NorthEast','SouthWest','SouthEast'] as const
+function drag(e:MouseEvent){
+  const el=e.target as Element
+  if(e.button!==0||!el.closest('#dialog-title,.start-top,#bar,#previewHead')||el.closest('input,button,.start-search'))return
+  e.preventDefault()
+  void (e.detail===2?native.toggleMaximize():native.startDragging()).catch(report)
+}
+function closed(){
+  if(modal.value?.open||editing.value)return
+  panelOpen.value=false;pageHistory.value=[];clear();void native.hide()
+}
+function cancelPage(event:Event){
+  if(pageHistory.value.length){event.preventDefault();void backPage()}
+}
+type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
+type Metric={cpu:number;memory_used:number;memory_total:number;gpus:{name:string;usage?:number;temperature?:number;memory_used:number;memory_total:number}[];temperatures:{name:string;temperature:number}[]}
+type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean}
+const titles={launcher:'开始',group:'整理应用',metrics:'系统资源',ai:'新建 AI 会话',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
+const pageIcons={launcher:Layers,group:Layers,metrics:Activity,ai:Sparkles,plugins:Blocks,settings:Settings,windows:AppWindow}
+type Page=keyof typeof titles
+const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), quiet=ref(false)
+const active=(id:string)=>plugins.value.some(p=>p.id===id&&p.enabled)&&!hidden.value.includes(id)
+const cards=ref<Card[]>([]),pins=ref<string[]>([]),group=ref('')
+watch(cards,()=>{if(active('apps'))void loadIcons(cards.value.flatMap(c=>c.apps))})
+const modal=ref<HTMLDialogElement>(), page=ref<Page>('launcher'), error=ref(''), busy=ref(false)
+type PageEntry={page:Page;index:string}
+const pageHistory=ref<PageEntry[]>([])
+const panelOpen=ref(false),barEnabled=ref(false),shortcuts=ref<string[]>([])
+const dockAlwaysOnTop=ref(false)
+const desktopDockWindow=ref(false)
+const editing=ref(false)
+let studioReady=false
+const listeners:UnlistenFn[]=[]
+const {preview,clear}=useThumbnails()
+const keysEnabled=ref(localStorage.getItem('xstar-hotkeys')!=='off')
+async function toggleKeys(enabled:boolean){
+  shortcuts.value=await invoke<string[]>('hotkeys',{enabled})
+  keysEnabled.value=enabled
+  localStorage.setItem('xstar-hotkeys',enabled?'on':'off')
+}
+const now=ref(new Date()), samples=ref<number[][]>([[],[],[]]), memory=ref('采集中…'), gpus=ref<Metric['gpus']>([]), temperatures=ref<Metric['temperatures']>([])
+const project=ref(''), newPath=ref(''), projects=ref<string[]>([]), tool=ref('')
+const tools=computed(()=>plugins.value.filter(p=>['opencode','codex'].includes(p.id)&&p.enabled))
+const recent=ref<[string,string][]>([])
+const sessions=computed(()=>recent.value.filter(([,id])=>active(id)).slice(0,2))
+const nameOf=(id:string)=>plugins.value.find(p=>p.id===id)?.name
+let clock:number, stop:UnlistenFn|undefined
+const {start,mode,setMode,safeMode,autoStart,loginStart}=useResident(()=>openPage('settings'),report)
+const desktopItemsVisible=ref(localStorage.getItem('xstar-desktop-items')!=='hidden')
+const dockOrder=ref<string[]|undefined>()
+const dockPins=()=>dockOrder.value??pins.value
+watch(pins,rows=>{if(!dockOrder.value||dockOrder.value.some(id=>!rows.includes(id)))dockOrder.value=undefined},{deep:true})
+const dockState=useDockTasks(()=>active('dock')&&(!isPanel||panelOpen.value&&['windows','launcher'].includes(page.value)),dockPins,report)
+const {items,icons,choices,chosen,selected,activate,toggle}=dockState
+const dockItems=items
+const dockPopup=ref(false)
+let dockDrag:{start:number;base:number;edge:number}|undefined
+function startDockDrag(e:PointerEvent){
+  if(e.button!==0||!e.isPrimary)return
+  const node=e.currentTarget as HTMLElement,startX=e.clientX,startY=e.clientY,initialEdge=Number(document.body.dataset.dock||0)
+  const move=(event:PointerEvent)=>{if(event.pointerId!==e.pointerId)return;const distance=Math.hypot(event.clientX-startX,event.clientY-startY);if(distance<7&&!dockDrag)return;dockDrag??={start:0,base:0,edge:initialEdge};const distances=[innerHeight-event.clientY,event.clientY, event.clientX,innerWidth-event.clientX];const edge=distances.indexOf(Math.min(...distances));const offset=edge<2?Math.max(4,Math.min(96,event.clientX/Math.max(1,innerWidth)*100)):Math.max(4,Math.min(96,event.clientY/Math.max(1,innerHeight)*100));document.body.dataset.dock=String(edge);document.body.style.setProperty('--dock-offset-pct',offset+'%');document.body.style.setProperty('--dock-fraction',String(offset/100));event.preventDefault()}
+  const end=()=>{node.removeEventListener('pointermove',move);node.removeEventListener('pointerup',end);node.removeEventListener('pointercancel',end);if(dockDrag){const edge=Number(document.body.dataset.dock||0),offset=Number.parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-offset-pct'));void invoke('set_dock_position',{edge,offset}).catch(report);dockDrag=undefined;openPage('launcher')}}
+  node.addEventListener('pointermove',move);node.addEventListener('pointerup',end);node.addEventListener('pointercancel',end);node.setPointerCapture(e.pointerId)
+}
+function focusDock(){if(!isPanel&&barEnabled.value)void invoke('dock_focus').catch(()=>{})}
+function toggleDesktopItems(){desktopItemsVisible.value=!desktopItemsVisible.value;localStorage.setItem('xstar-desktop-items',desktopItemsVisible.value?'visible':'hidden')}
+let reorder:{key:string;axis:'x'|'y'}|undefined,suppressDockClick=false
+function beginDockReorder(e:PointerEvent,item:DockItem){
+  if(e.button!==0||!e.isPrimary||!item.pinned)return
+  const axis=Number(document.body.dataset.dock||0)<2?'x':'y'
+  const start=axis==='x'?e.clientX:e.clientY
+  const node=e.currentTarget as HTMLElement
+  node.setPointerCapture(e.pointerId)
+  const move=(event:PointerEvent)=>{
+    if(event.pointerId!==e.pointerId)return
+    const current=axis==='x'?event.clientX:event.clientY
+    if(!reorder&&Math.abs(current-start)<7)return
+    if(!reorder){
+      reorder={key:item.key,axis}
+      document.body.classList.add('dock-reordering')
+    }
+    const buttons=[...document.querySelectorAll<HTMLElement>('.pinned .dock-item[data-dock-key]')].filter(button=>button.dataset.dockKey!==reorder!.key)
+    const target=buttons.find(button=>{
+      const rect=button.getBoundingClientRect();const center=axis==='x'?rect.left+rect.width/2:rect.top+rect.height/2
+      return current<center
+    })
+    const keys=dockPins().filter(id=>id!==reorder!.key)
+    const targetKey=target?.dataset.dockKey
+    const index=targetKey?keys.indexOf(targetKey):keys.length
+    keys.splice(Math.max(0,index),0,reorder!.key)
+     if(JSON.stringify(keys)!==JSON.stringify(dockPins()))dockOrder.value=keys
+     event.preventDefault();event.stopPropagation()
+  }
+  const end=async(event:PointerEvent)=>{
+    if(event.pointerId!==e.pointerId)return
+     if(node.hasPointerCapture(e.pointerId))node.releasePointerCapture(e.pointerId)
+    node.removeEventListener('pointermove',move);node.removeEventListener('pointerup',end);node.removeEventListener('pointercancel',end)
+     if(reorder){
+       event.preventDefault();event.stopPropagation()
+       const next=dockPins(),previous=pins.value.slice();reorder=undefined
+      try{await invoke('save_layout',{cards:cards.value,pins:next,previous:cards.value,previousPins:previous});pins.value=next;dockOrder.value=undefined;suppressDockClick=true;document.body.classList.remove('dock-reordering');toast('Dock 顺序已保存')}catch(error){dockOrder.value=undefined;document.body.classList.remove('dock-reordering');report(error)}
+     }else document.body.classList.remove('dock-reordering')
+  }
+   node.addEventListener('pointermove',move);node.addEventListener('pointerup',end);node.addEventListener('pointercancel',end)
+   node.setPointerCapture(e.pointerId)
+}
+watch(()=>active('dock'),on=>{if(!isPanel&&!on&&barEnabled.value)void toggleBar(false)})
+async function toggleBar(enabled:boolean){
+  await invoke('bar_mode',{enabled})
+  barEnabled.value=enabled
+}
+async function systemPanel(action:string){
+  modal.value?.close()
+  try{await invoke('bar_action',{action})}catch(e){report(e)}
+}
+async function exitSafeMode(){
+  if(busy.value)return
+  busy.value=true;error.value=''
+  try{await invoke('exit_safe_mode')}
+  catch(e){busy.value=false;report(e)}
+}
+function available(){return !document.body.classList.contains('editing')&&!document.querySelector('dialog[open]:not([aria-labelledby="dialog-title"])')}
+
+function clickDock(item:DockItem){
+  if(suppressDockClick){suppressDockClick=false;return}
+  if(!item.windows.length)return launch(item.id??item.name)
+  const activeWindow=item.windows.find(task=>task.active)
+  if(activeWindow)return toggle(activeWindow)
+  if(item.windows.length===1)return toggle(item.windows[0])
+  selected.value=item.key
+  openPage('windows')
+}
+function menu(item?:DockItem){
+  cancelPress();clear()
+  if(!editing.value)void dockMenu(item).catch(report)
+}
+function openAction(action:string){
+  if(!available())return
+  if(isPanel&&modal.value?.open&&((action==='start'&&page.value==='launcher')||(action==='settings'&&page.value==='settings')))return
+  if(action==='dock-style')openStudio(4)
+  else if(action==='dock'||action==='dock-add')openPage('group',action)
+  else openPage(action==='settings'?'settings':'launcher')
+}
+async function chooseWindow(task:Task){
+  if(await activate(task) && ['windows','launcher'].includes(page.value))modal.value?.close()
+}
+function scrollDock(e:WheelEvent){
+  const strip=e.currentTarget as HTMLElement
+  if(strip.scrollWidth>strip.clientWidth && Math.abs(e.deltaY)>Math.abs(e.deltaX)){
+    e.preventDefault()
+    strip.scrollLeft+=e.deltaY
+  }
+}
+
+async function hideDesktop(){
+  modal.value?.close()
+  try { await invoke('hide_desktop') } catch(e) { report(e) }
+}
+
+function sample(m:Metric){
+  if(!m.memory_total)return
+  const gb=(v:number)=>(v/1024**3).toFixed(1)
+  memory.value=`${gb(m.memory_used)} / ${gb(m.memory_total)} GB`
+  gpus.value=m.gpus??[]
+  temperatures.value=m.temperatures??[]
+  const values=[m.cpu,100*m.memory_used/m.memory_total,m.gpus?.length?Math.max(...m.gpus.map(g=>g.usage??0)):undefined]
+  samples.value=values.map((v,i)=>v==null?samples.value[i]:[...samples.value[i].slice(-43),Math.min(100,Math.max(0,v))])
+}
+const gpuName=computed(()=>gpus.value.length?gpus.value.map(g=>g.name).join(' · '):'未检测到 GPU')
+const temperatureSummary=computed(()=>temperatures.value.length?temperatures.value.map(t=>`${t.name} ${Math.round(t.temperature)} °C`).join(' · '):'不可用')
+async function refresh(){
+  const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
+  plugins.value=list
+  hidden.value=cfg.hidden
+  pins.value=cfg.pins
+  dockAlwaysOnTop.value=cfg.dock_always_on_top
+  if(!isPanel)desktopDockWindow.value=await invoke<boolean>('sync_desktop_dock')
+  if(isPanel&&!cfg.safe_mode&&active('dock'))void refreshPortable(cfg.pins).catch(report)
+  if(isPanel&&!cfg.safe_mode&&active('dock')&&cfg.pins.length)void refreshPrograms().then(()=>loadIcons(cfg.pins.map(resolvePin))).catch(report)
+  cards.value=cfg.cards??[]
+  if(!cfg.safe_mode&&active('apps')){
+    const members=cards.value.flatMap(c=>c.apps)
+    if(members.some(id=>!isFileKey(id)&&!apps.includes(id)))void refreshPrograms().catch(report)
+    if(members.some(isFileKey))void refreshFiles().catch(report)
+  }
+  projects.value=cfg.projects
+  recent.value=cfg.recent
+  if(!projects.value.includes(project.value))project.value=projects.value[0]||''
+  if(!tools.value.some(t=>t.id===tool.value))tool.value=tools.value[0]?.id||''
+  await nextTick()
+  return cfg
+}
+function report(e:unknown){
+  if(modal.value?.open)error.value=String(e)
+  else toast(String(e))
+}
+function openStudio(tab=0){
+  if(!isPanel){requestPage('studio',String(tab));return}
+  void showStudio(tab).catch(report)
+}
+async function showStudio(tab:number){
+  if(editing.value)return
+  const cfg=await refresh()
+  editing.value=true
+  modal.value?.close()
+  panelOpen.value=false
+  await nextTick()
+  if(!studioReady){
+    initStudio(cfg.theme,value=>invoke('apply_theme',{theme:value}),applied=>{
+      editing.value=false
+      if(applied)channel.postMessage({themeChanged:true})
+      closed()
+    })
+    studioReady=true
+  }else updateStudioTheme(cfg.theme)
+  studio(tab)
+  await native.setTitle('XStar · 主题工坊')
+  await present('studio')
+}
+async function run(task:()=>Promise<void>){
+  if(busy.value)return
+  busy.value=true;error.value=''
+  try{await task()}catch(e){report(e)}finally{busy.value=false}
+}
+function syncDesktop(){
+  channel.postMessage({state:{mode:mode.value,quiet:quiet.value,bar:barEnabled.value,style:document.body.dataset.style,accent:document.body.style.getPropertyValue('--accent'),width:innerWidth,height:innerHeight}})
+}
+function toggleQuiet(){channel.postMessage({quiet:!quiet.value});modal.value?.close()}
+function changed(){
+  if(!isPanel)theme()
+  channel.postMessage({refresh:true,themeChanged:true})
+}
+let pageRequest=0,filesTimer=0
+async function receive({data}:MessageEvent){
+  try{
+    if(data.themePreview&&!isPanel){
+      // The real desktop owns the cards and must consume the same live draft
+      // that the independent Dock already consumes. The panel already holds the
+      // draft locally; re-applying it there would rebroadcast in a tight loop.
+      updateStudioTheme(data.themePreview,false)
+    }
+    if(data.refresh){await refresh();if(!isPanel)theme()}
+    if(isPanel){
+      if(data.state&&!editing.value){
+        mode.value=data.state.mode;quiet.value=data.state.quiet;barEnabled.value=data.state.bar
+        const stage=document.getElementById('stage')!
+        stage.dataset.previewWidth=data.state.width;stage.dataset.previewHeight=data.state.height
+        document.body.dataset.style=data.state.style
+        document.body.style.setProperty('--accent',data.state.accent)
+      }
+      if(data.page){
+        channel.postMessage({received:true})
+        const request=++pageRequest
+        if(editing.value){await present('studio');return}
+        if(data.page==='studio'){await showStudio(Number(data.index));return}
+        const cfg=await refresh()
+        if(request!==pageRequest)return
+        safeMode.value=cfg.safe_mode
+        selected.value=data.selected
+        if(projects.value.includes(data.project))project.value=data.project
+        if(tools.value.some(t=>t.id===data.tool))tool.value=data.tool
+        await openPage(data.page,data.index)
+      }
+    }else{
+       if(data.desktopDockReady)desktopDockWindow.value=true
+       if(data.mode)setMode(data.mode)
+      if(data.quiet!==undefined)quiet.value=data.quiet
+      if(data.themeChanged)updateStudioTheme((await refresh()).theme)
+      if(data.ready&&pendingPage){const {target,index}=pendingPage;requestPage(target,index)}
+      if(data.received)pendingPage=undefined
+    }
+  }catch(e){report(e)}
+}
+let pendingPage:{target:Page|'studio';index:string}|undefined
+function requestPage(target:Page|'studio',index:string){
+  pendingPage={target,index};syncDesktop()
+  channel.postMessage({page:target,index,selected:selected.value,project:project.value,tool:tool.value})
+}
+if(!isPanel)watch([mode,quiet,barEnabled],syncDesktop)
+onMounted(async()=>{
+  try{
+    channel.onmessage=receive
+    listeners.push(await listen<string[]>('bar-pins',e=>{
+      pins.value=e.payload
+      if(isPanel&&active('dock'))void refreshPortable(e.payload).catch(report)
+      if(active('dock'))void refreshPrograms().catch(report)
+    }))
+    listeners.push(await listen<boolean>('bar-enabled',e=>barEnabled.value=e.payload))
+    listeners.push(await listen<boolean>('desktop-dock-enabled',e=>desktopDockWindow.value=e.payload))
+    stop=await listen<Metric>('metrics',e=>sample(e.payload))
+    // Page requests can originate from the independent Dock or the native
+    // taskbar. Listen on the panel itself as well as the desktop so a hidden
+    // panel does not depend on a second BroadcastChannel hop through main.
+    listeners.push(await listen<string>('open-panel',e=>openAction(e.payload)))
+    if(isPanel){
+      document.getElementById('workshop')!.addEventListener('mousedown',drag)
+      listeners.push(await listen('panel-closed',()=>{
+        if(editing.value){document.querySelector<HTMLDialogElement>('#studio-dialog')?.close();leave(false)}
+        else modal.value?.close()
+      }))
+      channel.postMessage({ready:true})
+      return
+    }
+    clock=window.setInterval(()=>now.value=new Date(),1000)
+    const cfg=await refresh()
+    initStudio(cfg.theme,value=>invoke('apply_theme',{theme:value}))
+    await start(cfg.safe_mode)
+    if(!cfg.safe_mode)filesTimer=window.setInterval(()=>{
+      if(mode.value!=='desktop'&&!document.hidden&&active('apps')&&cards.value.some(c=>c.apps.some(isFileKey)))void refreshFiles().catch(report)
+    },6000)
+    listeners.push(await listen<string>('show-group',e=>{if(available()){selected.value=e.payload;openPage('windows')}}))
+    if(!cfg.safe_mode)await toggleKeys(keysEnabled.value).catch(report)
+    sample(await invoke<Metric>('system_metrics'))
+  }catch(e){report(e)}
+})
+onUnmounted(()=>{document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();listeners.forEach(stop=>stop())})
+async function openPage(target:Page,index=''){
+  if(!isPanel)return requestPage(target,index)
+  if(panelOpen.value&&modal.value?.open&&(page.value!==target||group.value!==index))pageHistory.value.push({page:page.value,index:group.value})
+  await showPage(target,index)
+}
+async function showPage(target:Page,index=''){
+  if(!isPanel)return requestPage(target,index)
+  panelOpen.value=true;page.value=target;group.value=index;error.value=''
+  await nextTick()
+  const dlg=modal.value!
+  await native.setTitle('XStar · '+titles[target])
+  await present(target)
+  // Presenting the native window can synchronously restore/focus the WebView
+  // and close a dialog that was opened before the native call. Open it after
+  // the native lifecycle step and verify the final state.
+  if(!dlg.open)dlg.showModal()
+  dlg.querySelector<HTMLElement>(target==='launcher'?'input':'h2 button')?.focus()
+  if(target==='settings'){
+    loginStart().catch(report)
+    if(!safeMode.value)invoke<string[]>('hotkeys',{enabled:null}).then(keys=>shortcuts.value=keys).catch(report)
+  }
+  if(target==='metrics')sample(await invoke<Metric>('system_metrics'))
+}
+async function backPage(){
+  const previous=pageHistory.value.pop()
+  if(previous)await showPage(previous.page,previous.index)
+}
+async function saveLayout(next:Card[],fixed:string[]){
+  if(busy.value)return false
+  let saved=false
+  await run(async()=>{
+    try{await invoke('save_layout',{cards:next,pins:fixed,previous:cards.value,previousPins:pins.value})}
+    catch(e){await refresh();throw e}
+    cards.value=next;pins.value=fixed
+    await nextTick();changed();saved=true
+  })
+  return saved
+}
+function organize(){
+  openPage('group',active('apps')?cards.value[0]?.id:'dock')
+}
+async function addToCard(card:string,id:string|string[]){
+  const ids=Array.isArray(id)?id:[id]
+  const saved=await saveLayout(cards.value.map(c=>c.id!==card?c:{...c,apps:[...new Set([...c.apps,...ids])]}),pins.value)
+  if(saved&&!isPanel)toast('已添加到「'+cards.value.find(c=>c.id===card)?.name+'」')
+}
+function renameMember(from:string,to:string){
+  if(cards.value.some(c=>c.apps.includes(from)))void saveLayout(cards.value.map(c=>({...c,apps:[...new Set(c.apps.map(id=>id===from?to:id))]})),pins.value)
+}
+function changePlugin(p:Plugin,remove=false){
+  if(remove&&!confirm(`卸载「${p.name}」并清除该插件的设置？`))return
+  const op=remove?'remove':p.blocked||!p.installed?'install':p.enabled?'disable':'enable'
+  run(async()=>{await invoke('set_plugin',{id:p.id,op});await refresh();changed()})
+}
+function launch(name:string){
+  run(async()=>{await launchProgram(name);modal.value?.close()})
+}
+function addProject(){
+  const path=newPath.value.trim()
+  run(async()=>{await invoke('add_project',{path});project.value=path;newPath.value='';await refresh()})
+}
+function launchAi(){
+  run(async()=>{
+    await invoke('launch_ai',{request:{project:project.value,tool:tool.value}})
+    modal.value?.close();await refresh();changed()
+  })
+}
+let press:number|undefined, origin=[0,0], held=false
+function cancelPress(){clearTimeout(press);press=undefined}
+function beginPress(e:PointerEvent){
+  if(e.button!==0||!e.isPrimary)return
+  cancelPress();held=false;origin=[e.clientX,e.clientY]
+  press=window.setTimeout(()=>{held=true;openPage('group','dock')},550)
+}
+function movePress(e:PointerEvent){if(Math.hypot(e.clientX-origin[0],e.clientY-origin[1])>9)cancelPress()}
+function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefault();e.stopPropagation()}}
 </script>
+
 <template>
- <main class="app-shell" :class="{quiet}">
-  <div class="backdrop"></div>
-  <section class="dashboard">
-   <div class="clock"><time>{{new Date().toTimeString().slice(0,5)}}</time><small>{{new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})}}</small></div>
-   <div class="column left">
-    <article class="panel"><h3><Code2/>开发工具 <button @click="dialog='launcher'"><ChevronRight/></button></h3><div class="app-grid"> <button v-for="(a,i) in apps.slice(0,6)" :key="a[0]" @click="launch(''+a[0])"><span class="app-icon"><img v-if="iconAsset(a[1])" :src="iconAsset(a[1])" :alt="a[0]"/><Terminal v-else/></span><small>{{a[0]}}</small></button></div></article>
-    <article class="panel"><h3><LayoutGrid/>日常应用 <button @click="dialog='launcher'"><ChevronRight/></button></h3><div class="app-grid"><button v-for="a in apps.slice(6)" :key="a[0]" @click="launch(''+a[0])"><span class="app-icon"><img :src="iconAsset(a[1])" :alt="a[0]"/></span><small>{{a[0]}}</small></button></div></article>
-   </div>
-   <div class="column right">
-    <article class="panel resources"><h3><Activity/>系统资源 <button @click="dialog='settings'"><ChevronRight/></button></h3><div class="stat"><span>CPU</span><b>{{cpu}}%</b><i :style="{width:cpu+'%'}"></i></div><div class="stat cyan"><span>内存</span><b>{{memory}}%</b><i :style="{width:memory+'%'}"></i></div><div class="stat pink"><span>GPU</span><b>—</b><i style="width:16%"></i></div><small v-if="metric.stale" class="muted">正在采集系统数据…</small></article>
-    <article class="panel ai"><h3><Sparkles/>AI 工作空间 <button @click="dialog='ai'"><Plus/></button></h3><button v-for="r in cfg.recent?.slice(0,2)" :key="r[0]+r[1]" class="session" @click="project=r[0];tool=r[1];dialog='ai'"><span class="tool-icon"><SquareTerminal/></span><span><b>{{r[1]}}</b><small>{{projectName(r[0])}}</small></span><ChevronRight/></button><p v-if="!cfg.recent?.length" class="muted">还没有最近会话</p><button class="new-session" @click="dialog='ai'"><Plus/>新建会话</button></article>
-   </div>
-  </section>
-  <footer class="dock" @contextmenu.prevent @dblclick="longPress" title="双击编辑 Dock；桌面版将支持长按编辑"><button class="brand" @click="dialog='launcher'" title="应用启动台"><svg viewBox="0 0 40 40"><path fill="currentColor" d="M2 3Q20 16 35 1Q23 20 39 36Q20 24 3 39Q16 20 2 3"/><path fill="#171635" d="M0 30L40 8 23 22Z"/></svg></button><em></em><button v-for="i in cfg.pins?.slice(0,7)" :key="i" @click="launch(i)" class="dock-app">{{apps.find(a=>a[0]===i)?.[0]||i}}</button></footer>
-  <div v-if="error" class="toast" @click="error=''">{{error}} <X/></div>
- </main>
- <dialog :open="dialog!==null" @click.self="dialog=null">
-  <template v-if="dialog==='launcher'"><header><h2>应用启动台</h2><button @click="dialog=null"><X/></button></header><label class="search"><Search/><input v-model="query" autofocus placeholder="搜索应用"/></label><div class="launcher-grid"><button v-for="a in apps.filter(a=>a[0].toLowerCase().includes(query.toLowerCase()))" :key="a[0]" @click="launch(a[0])"><span class="app-icon"><img v-if="iconAsset(a[1])" :src="iconAsset(a[1])"/><Terminal v-else/></span>{{a[0]}}</button></div><p v-if="!apps.some(a=>a[0].toLowerCase().includes(query.toLowerCase()))" class="muted">未找到匹配的应用</p><div class="dialog-tools"><button @click="editor"><Palette/>外观</button><button @click="dialog='plugins'"><Blocks/>插件中心</button><button @click="dialog='settings'"><Settings/>设置</button></div></template>
-  <template v-else-if="dialog==='plugins'"><header><h2>插件中心</h2><button @click="dialog=null"><X/></button></header><p class="muted">官方插件 · Windows MVP</p><div v-for="p in plugins" :key="p.id" class="plugin-row"><span><b>{{p.name}}</b><small>{{p.description}}</small></span><button @click="toggle(p)" :class="{active:p.enabled}">{{p.blocked?'修复':p.enabled?'已启用':p.installed?'启用':'安装'}}</button><button v-if="p.installed" @click="remove(p)">卸载</button></div></template>
-  <template v-else-if="dialog==='settings'"><header><h2>设置</h2><button @click="dialog=null"><X/></button></header><button class="setting" @click="editor"><Palette/>外观与主题工坊<ChevronRight/></button><button class="setting" @click="dialog='plugins'"><Blocks/>插件中心<ChevronRight/></button><button class="setting" @click="dialog='launcher'"><LayoutGrid/>应用启动台<ChevronRight/></button><p class="muted">配置和插件数据保存在当前 Windows 用户的本地应用目录。</p></template>
-  <template v-else-if="dialog==='ai'"><header><h2>新建 AI 会话</h2><button @click="dialog=null"><X/></button></header><label>项目目录<select v-model="project"><option v-for="p in cfg.projects" :value="p">{{p}}</option></select></label><label>编程工具<select v-model="tool"><option v-for="p in plugins.filter(p=>['opencode','codex'].includes(p.id)&&p.enabled)" :value="p.id">{{p.name}}</option></select></label><button class="primary" @click="launchAi"><SquareTerminal/>启动交互会话</button><p class="muted">会以所选目录作为工作目录打开外部 CLI。</p></template>
- </dialog>
+  <template v-if="!isPanel||editing">
+  <DesktopFiles v-if="!isPanel&&mode==='desktop'" :cards="active('apps')?cards:[]" :show-items="desktopItemsVisible" @add="addToCard" @rename="renameMember" :quiet="quiet" @toggle-quiet="quiet=!quiet" @toggle-items="toggleDesktopItems" @organize="organize" @settings="openPage('settings')" @studio="openStudio" @hide="hideDesktop" @error="report"/>
+  <main :class="{quiet}">
+    <div id="clock"><template v-if="active('clock')">
+      <time>{{now.toTimeString().slice(0,5)}}</time>
+      <div id="date">{{now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'}).replace('星期','   星期')}}</div>
+    </template></div>
+    <div class="left"><template v-if="active('apps')">
+      <template v-for="card in cards" :key="card.id">
+      <section :data-card="'group-'+card.id" :data-title="card.name">
+        <h3><Layers/><span :title="card.name">{{card.name}}</span><button :aria-label="'管理'+card.name" @click="openPage('group',card.id)"><Ellipsis/></button></h3>
+        <div class="grid group-apps">
+          <button v-for="a in card.apps" :key="a" :title="programName(a)" @click="launch(a)"><ProgramIcon :id="a"/><span>{{programName(a)}}</span></button>
+          <button v-if="!card.apps.length" class="empty-card-add" @click="openPage('group',card.id)"><Plus/>添加项目</button>
+        </div>
+        <button class="card-grip" aria-label="调整分组大小" title="拖动调整大小，或按方向键调整"></button>
+      </section>
+      <i aria-hidden="true" class="card-space"></i>
+      </template>
+    </template></div>
+    <div class="right">
+      <section v-if="active('monitor')" data-card="monitor">
+        <h3><Activity/>系统资源<button aria-label="资源详情" @click="openPage('metrics')"><Ellipsis/></button></h3>
+        <div class="card-body"><ResourceChart :samples="samples"/></div>
+        <button class="card-grip" aria-label="调整系统资源卡片大小"></button>
+      </section>
+      <i v-if="active('monitor')" aria-hidden="true" class="card-space"></i>
+      <section v-if="active('ai')" data-card="ai">
+        <h3><Sparkles/>AI 工作空间<button aria-label="新建会话" @click="openPage('ai')"><Plus/></button></h3>
+        <div class="card-body"><button v-for="[path,id] in sessions" :key="path+id" class="session" :title="path" @click="project=path;tool=id;openPage('ai')">
+          <span :class="['tool',id==='codex'?'t1':'t0']"><component :is="id==='codex'?Hexagon:SquareTerminal"/></span>
+          <span>{{nameOf(id)}}<small>{{path.split(/[\\/]/).pop()||path}}</small></span><ArrowUpRight/>
+        </button>
+        <p v-if="!sessions.length" class="empty-sessions">暂无最近会话</p>
+        <button class="new" @click="openPage('ai')"><Plus/>新建会话</button></div>
+        <button class="card-grip" aria-label="调整 AI 卡片大小"></button>
+      </section>
+      <i v-if="active('ai')" aria-hidden="true" class="card-space"></i>
+    </div>
+  </main>
+   <footer v-if="active('dock')&&!barEnabled&&!desktopDockWindow" aria-label="Dock" @pointerdown="beginPress" @pointerup="cancelPress" @pointercancel="cancelPress" @pointerleave="cancelPress" @pointermove="movePress" @click.capture="consumePress" @contextmenu.prevent="menu()" @mouseenter="focusDock">
+    <button data-action="launcher" class="launcher" aria-label="应用启动台" title="按住拖动 Dock 位置" @pointerdown="startDockDrag" @click="openPage('launcher')" v-html="brand"></button>
+    <template v-if="items.length"><em></em><div class="pinned" @wheel="scrollDock">
+      <template v-for="(item,i) in dockItems" :key="item.key">
+        <em v-if="!item.pinned && dockItems[i-1]?.pinned" aria-hidden="true"></em>
+         <button class="dock-item" :data-dock-key="item.pinned?item.key:undefined" :class="{running:item.windows.length,foreground:item.windows.some(w=>w.active),dragging:reorder?.key===item.key}" :aria-grabbed="reorder?.key===item.key"
+          :title="dockLabel(item)" :aria-label="dockLabel(item)" :aria-haspopup="item.windows.length>1?'dialog':undefined" @pointerdown.stop="beginDockReorder($event,item)" @mouseenter="preview($event,item.windows[0])" @mouseleave="clear" @click="clickDock(item)" @contextmenu.prevent.stop="menu(item)">
+          <ProgramIcon v-if="item.pinned&&item.id" :id="item.id"/>
+          <span v-else class="app native-icon">
+            <img v-if="icons.get(item.key)" :src="icons.get(item.key)" alt="" draggable="false">
+            <Folder v-else-if="item.name==='文件资源管理器'"/>
+            <span v-else class="initial">{{item.name.slice(0,1).toUpperCase()}}</span>
+          </span>
+          <span v-if="item.windows.length>1" class="window-count" aria-hidden="true">{{item.windows.length}}</span>
+        </button>
+      </template>
+    </div></template>
+    <em></em>
+    <div class="dock-system" role="group" aria-label="系统托盘" @pointerdown.stop>
+      <button title="系统区" aria-label="打开系统区" :aria-expanded="dockPopup" @click="dockPopup=!dockPopup"><ChevronUp/></button>
+      <div v-if="dockPopup" class="dock-system-popup" role="menu" @click.stop>
+        <TrayPanel compact/>
+        <button role="menuitem" @click="systemPanel('quick')"><SlidersHorizontal/>快速设置</button>
+        <button role="menuitem" @click="systemPanel('notifications')"><Bell/>通知中心与日历</button>
+        <button role="menuitem" @click="systemPanel('tray-settings')"><Settings/>系统图标与任务栏</button>
+      </div>
+    </div>
+  </footer>
+   <button v-else-if="!barEnabled&&!desktopDockWindow" class="fallback" data-action="launcher" aria-label="应用启动台" @click="openPage('launcher')" v-html="brand"></button>
+  </template>
+  <Teleport v-if="isPanel" to="body">
+    <template v-if="editing"><i v-for="edge in edges" :key="edge" class="resize-edge" :data-edge="edge" aria-hidden="true" @mousedown.left.stop.prevent="native.startResizeDragging(edge).catch(report)"></i></template>
+    <dialog ref="modal" aria-labelledby="dialog-title" :class="{'start-panel':page==='launcher','group-panel':page!=='launcher'}" @close="closed" @cancel="cancelPage" @mousedown="drag">
+      <i v-for="edge in edges" :key="edge" class="resize-edge" :data-edge="edge" aria-hidden="true" @mousedown.left.stop.prevent="native.startResizeDragging(edge).catch(report)"></i>
+       <h2 v-if="page!=='launcher'||safeMode" id="dialog-title">
+         <button v-if="pageHistory.length" class="page-back" aria-label="返回上一页" title="返回上一页" @click="backPage"><ChevronLeft/></button>
+         <component :is="pageIcons[page]"/>{{titles[page]}}
+         <small v-if="pageHistory.length" class="page-path">已打开 {{pageHistory.length}} 层</small>
+         <button class="page-close" aria-label="关闭" @click="modal?.close()"><X/></button>
+       </h2>
+      <template v-if="page==='launcher'">
+        <StartMenu v-if="panelOpen&&!safeMode" :items="items" :dock="active('dock')" :cards="cards" :can-edit="active('apps')" :saving="busy" :can-back="pageHistory.length>0" @back="backPage" @pin-dock="(id,fixed)=>run(()=>setPin(id,fixed))" @manage="organize" @add="addToCard" @done="modal?.close()" @error="report" @activate="chooseWindow"><span class="start-brand" aria-hidden="true" v-html="brand"></span></StartMenu>
+        <p v-if="safeMode">安全模式 · 应用和文件搜索已暂停</p>
+        <div class="launch-tools">
+          <button @click="openStudio()"><Palette/>外观</button>
+          <button v-if="!safeMode" @click="organize"><Layers/>管理分组</button>
+          <button @click="openPage('plugins')"><Blocks/>插件中心</button>
+          <button @click="openPage('settings')"><Settings/>设置</button>
+        </div>
+      </template>
+      <div v-else-if="page==='windows'" class="panel-content">
+        <small>{{chosen?.name}} · {{choices.length}} 个窗口</small>
+        <button v-for="task in choices" :key="task.hwnd" class="path task-choice" :title="task.title" @mouseenter="preview($event,task)" @mouseleave="clear" @click="chooseWindow(task)">
+          <span>{{task.title}}</span><small v-if="task.minimized">已最小化</small><ChevronRight/>
+        </button>
+        <p v-if="!choices.length">所有窗口都已关闭</p>
+      </div>
+      <template v-else-if="page==='group'">
+        <GroupManager v-if="panelOpen" :key="group" :initial="group" :cards="cards" :pins="pins" :can-edit="active('apps')" :dock="active('dock')" :busy="busy" :save="saveLayout" @customize="openStudio(4)" @plugins="openPage('plugins')" @done="modal?.close()"/>
+      </template>
+      <div v-else-if="page==='metrics'" class="panel-content">
+         <ResourceChart :samples="samples"/><p>每 2 秒刷新 · {{gpuName}}</p><div class="row">内存 {{memory}}</div>
+         <div v-for="(g,i) in gpus" :key="g.name+i" class="row">GPU {{i+1}} {{g.name}} · {{g.temperature==null?'温度不可用':`${Math.round(g.temperature)} °C`}} · 显存 {{g.memory_total?`${(g.memory_used/1024**3).toFixed(1)} / ${(g.memory_total/1024**3).toFixed(1)} GB`:'不可用'}}</div>
+         <div class="row">核心部件温度 {{temperatureSummary}}</div>
+      </div>
+      <div v-else-if="page==='ai'" class="panel-content">
+        <p>工作目录</p>
+        <button v-for="p in projects" :key="p" class="path" :class="{chosen:project===p}" @click="project=p"><Folder/>{{p}}</button>
+        <form @submit.prevent="addProject"><input v-model="newPath" required placeholder="输入项目路径" aria-label="项目路径"><button aria-label="添加项目"><Plus/></button></form>
+        <p>编程工具</p>
+        <div class="choices"><button v-for="t in tools" :key="t.id" :class="{active:tool===t.id}" @click="tool=t.id">{{t.name}}</button>
+          <button v-if="!tools.length" @click="openPage('plugins')">去启用适配器</button></div>
+        <p>将在所选目录中启动本地工具，请仅打开可信项目。</p>
+        <button v-if="tools.length" class="new" :disabled="!project||busy" @click="launchAi"><Terminal/>启动会话</button>
+      </div>
+      <ControlCenter v-else-if="panelOpen" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
+          @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
+      <p v-if="error" role="alert">{{error}}</p>
+    </dialog>
+  </Teleport>
 </template>

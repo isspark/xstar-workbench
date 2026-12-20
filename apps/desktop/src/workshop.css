@@ -1,0 +1,53 @@
+/* Keep the editor chrome legible while the live desktop changes behind it. */
+body.native-panel.editing{background:transparent}
+.native-panel #workshop{
+  --ui:color-mix(in srgb,var(--accent) 64%,white);--fg:#f7f7ff;--muted:#bcc0d5;--hair:#ffffff1e;
+  --cell:#ffffff09;--active:color-mix(in srgb,var(--ui) 15%,transparent);--rail:#1a1b28;
+  color:var(--fg);border-radius:19px;overflow:hidden;border:1px solid #ffffff28;
+  background:radial-gradient(ellipse at 0 0,var(--active),transparent 54%),linear-gradient(130deg,#232741fa,#141627fc)
+}
+.native-panel[data-style='2'] #workshop{
+  --ui:#59489e;--fg:#202542;--muted:#555d76;--hair:#24204f20;--cell:#25205008;--active:#59489e1c;--rail:#f6f4ff;
+  background:linear-gradient(135deg,#eeebff,#fafaff);border-color:#24204f22
+}
+.native-panel #workshop button{font-size:13px;color:inherit}
+.native-panel #workshop button:hover{background:var(--active)}
+.native-panel #workshop button:focus-visible{outline:2px solid var(--ui);outline-offset:-2px}
+.native-panel #workshop #bar{background:var(--cell);padding-inline:18px 14px}
+.native-panel #workshop #bar .brand>svg{color:var(--ui)}
+.native-panel #workshop #bar .live{background:color-mix(in srgb,var(--ui) 14%,transparent);color:color-mix(in srgb,var(--ui) 82%,white)}
+.native-panel #workshop #bar .tools{color:var(--muted)}
+.native-panel #workshop #bar .primary{background:var(--ui);color:#171129;padding:9px 16px}
+.native-panel #workshop #bar .primary:hover{filter:brightness(1.08)}
+.native-panel #workshop #bar .ghost{color:var(--muted)}
+.native-panel[data-style='2'] #workshop #bar .primary{color:white}
+.native-panel #workshop #library{background:transparent}
+.native-panel #workshop #libraryHead>span{color:var(--fg)}
+.native-panel #workshop .collection{background:var(--cell);border-color:var(--hair)}
+.native-panel #workshop .collection button{color:var(--muted)}
+.native-panel #workshop .collection button[aria-pressed=true]{color:var(--fg);background:var(--active);font-weight:600}
+.native-panel #workshop .theme-thumb{outline-color:var(--hair)}
+.native-panel #workshop .theme-card>button[aria-pressed=true] .theme-thumb{outline-color:var(--ui)}
+.native-panel #workshop .theme-name{color:var(--muted)}
+.native-panel #workshop .theme-card>button[aria-pressed=true] .theme-name{color:var(--ui)}
+.native-panel #workshop .theme-empty{color:var(--muted);border-color:var(--hair)}
+.native-panel #workshop .theme-actions{background:color-mix(in srgb,var(--rail) 88%,transparent)}
+.native-panel #workshop #inspector{background:var(--rail)}
+.native-panel #workshop #tabs{padding:14px 16px 0}
+.native-panel #workshop #tabs button{color:var(--muted)}
+.native-panel #workshop #tabs button[aria-pressed=true]{color:var(--ui);background:var(--active)}
+.native-panel #workshop #params{padding-inline:20px;scrollbar-color:var(--hair) transparent}
+.native-panel #workshop #params h4{color:var(--fg)}
+.native-panel #workshop #params :is(.custom,.picks button){background:var(--cell);color:var(--fg);border-color:var(--hair)}
+.native-panel #workshop #params .picks button[aria-pressed=true]{border-color:var(--ui);background:var(--active);color:var(--ui)}
+.native-panel #workshop #params .slider{background:var(--cell);border:1px solid var(--hair);border-radius:10px;padding:10px 12px;margin:8px 0}
+.native-panel #workshop #params .slider span{color:var(--ui)}
+.native-panel #workshop #studioFoot{background:var(--cell);border-color:var(--hair)}
+.native-panel #workshop #studioFoot button{color:var(--muted)}
+@media(max-width:760px){
+  .native-panel #workshop #bar{padding-inline:10px}
+  .native-panel #workshop #studioBody{grid-template-columns:1fr;grid-template-rows:minmax(0,38%) minmax(0,1fr)}
+  .native-panel #workshop #library{border-right:0;border-bottom:1px solid var(--hair);padding:12px 14px}
+  .native-panel #workshop #tabs{padding:10px 12px 0}
+  .native-panel #workshop #params{padding-inline:14px}
+}

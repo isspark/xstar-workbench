@@ -1,0 +1,166 @@
+<script setup lang="ts">
+import {computed,ref} from 'vue'
+import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,Hexagon,Keyboard,Layers,LayoutDashboard,Monitor,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Trash2} from 'lucide-vue-next'
+import type {DesktopMode} from './resident'
+import TrayPanel from './TrayPanel.vue'
+
+type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
+const props=defineProps<{
+  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;dockTop:boolean
+  keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean
+}>()
+const emit=defineEmits<{
+  plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[]
+   system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group',index?:string];exitSafe:[]
+}>()
+const categories={desktop:['桌面与外观',Monitor],dock:['Dock 与任务栏',PanelBottom],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
+const tab=ref<keyof typeof categories>(props.safe?'system':'desktop')
+const modes={desktop:['完整桌面','显示壁纸、组件和 Windows 桌面文件。'],wallpaper:['壁纸和组件','只显示壁纸和组件，保留分组中的文件。'],widgets:['透明组件','使用 Windows 桌面，空白区域可点击穿透。']}
+const keyHelp={'Ctrl+Alt+Space':'全局搜索','Ctrl+Alt+X':'开始','Ctrl+Alt+S':'设置','Ctrl+Alt+R':'恢复系统任务栏'}
+const art:Record<string,[typeof Monitor,string]>={dock:[PanelBottom,'#87bcff'],apps:[Layers,'#b49aff'],clock:[Clock3,'#ffba82'],monitor:[Activity,'#5cd9bb'],ai:[Sparkles,'#ef9be6'],opencode:[SquareTerminal,'#9bb6ff'],codex:[Hexagon,'#81d9ee']}
+const filter=ref('全部'),query=ref('')
+const filters=['全部','已启用','未启用']
+const enabled=computed(()=>props.plugins.filter(p=>p.enabled).length)
+const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.enabled===(filter.value==='已启用'))&&
+  `${p.name} ${p.description}`.toLowerCase().includes(query.value.trim().toLowerCase())))
+</script>
+
+<template>
+  <div v-if="page==='plugins'" class="center plugins">
+    <div class="catalog-tools">
+      <button v-for="f in filters" :key="f" :aria-pressed="filter===f" @click="filter=f">{{f}}</button>
+      <label><Search/><input type="search" v-model="query" aria-label="搜索插件" placeholder="搜索插件"></label>
+    </div>
+    <div class="catalog-scroll">
+      <div class="catalog">
+        <article v-for="p in results" :key="p.id" :style="{'--art':art[p.id][1]}">
+          <div class="plug-top"><span class="plug-icon"><component :is="art[p.id][0]"/></span><b>{{p.name}}</b>
+            <button v-if="p.installed" class="uninstall" :disabled="busy" :aria-label="'卸载'+p.name" title="卸载" @click="emit('plugin',p,true)"><Trash2/></button>
+          </div>
+          <p>{{p.id==='apps'?'在桌面分组中打开应用和文件':p.description}}</p>
+          <button v-if="p.blocked||!p.installed" class="install" :disabled="busy" @click="emit('plugin',p)">{{p.blocked?'修复插件':'安装插件'}}</button>
+          <button v-else class="plug-switch" role="switch" :aria-label="p.name" :aria-checked="p.enabled" :disabled="busy" @click="emit('plugin',p)">{{p.enabled?'已启用':'已停用'}}<i class="switch-track"/></button>
+        </article>
+      </div>
+      <div v-if="!results.length" class="no-results"><Blocks/>没有匹配的插件<button @click="query='';filter='全部'">查看全部</button></div>
+    </div>
+    <div class="catalog-bottom">官方插件 · 已启用 {{enabled}} / {{plugins.length}}<button @click="emit('page','settings')"><Settings/>设置</button></div>
+  </div>
+  <div v-else class="center preferences">
+    <div class="pref-sidebar">
+      <template v-for="([label,icon],id) in categories" :key="id">
+        <button v-if="!safe||id==='system'" :aria-pressed="tab===id" @click="tab=id"><component :is="icon"/>{{label}}</button>
+      </template>
+      <button @click="emit('page','plugins')"><Blocks/>插件中心<ChevronRight/></button>
+    </div>
+    <div class="pref-scroll" :key="tab">
+      <div class="pref-title">{{categories[tab][0]}}</div>
+      <template v-if="tab==='desktop'">
+        <div class="mode-picker" role="group" aria-label="桌面模式">
+          <button v-for="([label],id) in modes" :key="id" :aria-pressed="mode===id" @click="emit('mode',id)">
+            <span class="mode-preview" :class="id" aria-hidden="true"><i/><i/><i/><Check v-if="id===mode"/></span>{{label}}
+          </button>
+        </div>
+        <p>{{modes[mode][1]}}</p>
+        <div class="pref-label">个性化</div>
+        <div class="pref-box">
+          <button @click="emit('studio',0)"><Palette/>主题工坊<ChevronRight/></button>
+          <button @click="emit('studio',1)"><LayoutDashboard/>卡片布局与大小<ChevronRight/></button>
+          <button @click="emit('quiet')"><component :is="quiet?Eye:EyeOff"/>{{quiet?'显示':'隐藏'}}桌面组件<ChevronRight/></button>
+        </div>
+      </template>
+      <template v-else-if="tab==='dock'">
+        <div class="pref-box">
+          <button :disabled="!dock" @click="emit('page','group','dock')"><Layers/>管理 Dock 固定应用<ChevronRight/></button>
+          <button :disabled="!dock" @click="emit('page','group','dock-add')"><LayoutDashboard/>从应用列表添加<ChevronRight/></button>
+          <button @click="emit('studio',4)"><PanelBottom/>Dock 外观与位置<ChevronRight/></button>
+           <button role="switch" :aria-checked="bar" :disabled="busy||!dock" @click="emit('bar')">XStar 任务栏<i class="switch-track"/></button>
+           <button role="switch" :aria-checked="dockTop" :disabled="busy||!dock" @click="emit('dockTop')">Dock 置顶显示<i class="switch-track"/></button>
+        </div>
+        <p>{{dock?'仅本次运行生效，覆盖主屏底部任务区，保留系统托盘。':'请先在插件中心启用 Dock 任务栏。'}}</p>
+         <div class="pref-label">Windows</div>
+         <TrayPanel/>
+         <div class="pref-box">
+           <button @click="emit('system','tray-settings')"><Settings/>系统图标与任务栏设置<ChevronRight/></button>
+          <button @click="emit('system','quick')"><SlidersHorizontal/>快速设置<ChevronRight/></button>
+          <button @click="emit('system','notifications')"><Bell/>通知中心<ChevronRight/></button>
+        </div>
+      </template>
+      <template v-else-if="tab==='keys'">
+        <div class="pref-box"><button role="switch" :aria-checked="keys" :disabled="busy" @click="emit('keys')">全局快捷键<i class="switch-track"/></button></div>
+        <div class="pref-label">键盘组合</div>
+        <div class="pref-box"><div v-for="(label,key) in keyHelp" :key="key">{{label}}<kbd>{{key}}{{keys&&!shortcuts.includes(key)?' · 不可用':''}}</kbd></div></div>
+      </template>
+      <template v-else>
+        <div v-if="safe" class="safe-notice"><div><b>安全模式</b><span>桌面组件、应用和文件搜索已暂停</span></div><button :disabled="busy" @click="emit('exitSafe')"><RefreshCw/>退出并重启</button></div>
+        <div class="pref-box">
+          <button role="switch" :aria-checked="!!auto" :disabled="busy||auto===null" @click="emit('auto')">登录 Windows 时启动<i class="switch-track"/></button>
+          <button @click="emit('hide')"><PanelsTopLeft/>隐藏到托盘<ChevronRight/></button>
+        </div>
+        <p>单击托盘图标恢复 XStar，右键可切换模式或退出。</p>
+      </template>
+    </div>
+  </div>
+</template>
+
+<style>
+.center{flex:1;min-height:0;font-size:14px;--surface:color-mix(in srgb,currentColor 4%,transparent);--knob:#191c32}
+[data-style='2'] .center{--knob:white}
+.center button{padding:9px 12px;font-size:14px;gap:9px;border-radius:10px;white-space:nowrap}
+.center button:focus-visible{outline:2px solid var(--org-accent);outline-offset:-2px}
+.center button[aria-pressed=true],.center .install{background:var(--org-tint);color:var(--org-accent);font-weight:600}
+.center svg{width:17px;height:17px;flex:none}
+[data-style='2'] .native-panel .center svg,.native-panel[data-style='2'] .center svg{filter:none}
+.center p{color:var(--org-muted);margin:10px 0;opacity:1;font-size:13px}
+.switch-track{width:36px;height:20px;display:flex;align-items:center;border-radius:20px;background:color-mix(in srgb,currentColor 33%,transparent);padding:3px;flex:none;margin-left:auto}
+.switch-track::before{content:'';width:14px;height:14px;background:white;border-radius:100%}
+[aria-checked=true] .switch-track{background:var(--org-accent)}
+[aria-checked=true] .switch-track::before{margin-left:auto;background:var(--knob)}
+.preferences{display:grid;grid-template-columns:204px minmax(0,1fr)}
+.pref-sidebar{display:flex;flex-direction:column;gap:4px;padding:18px 12px;background:var(--surface);border-right:1px solid var(--org-line);overflow:auto}
+.pref-sidebar button{justify-content:start;padding:12px;gap:12px}
+.pref-sidebar button:last-child{margin-top:auto;color:var(--org-muted)}
+.pref-sidebar svg:last-child,.pref-box svg:last-child,.pref-box kbd{margin-left:auto;color:var(--org-muted)}
+.pref-scroll,.catalog-scroll{overflow:auto;scrollbar-color:var(--org-line) transparent;scrollbar-width:thin;min-height:0}
+.pref-scroll{padding:26px clamp(18px,4vw,44px);width:min(100%,820px);justify-self:center}
+.pref-title{font-size:20px;font-weight:600;margin:0 0 20px}
+.pref-label{color:var(--org-muted);font-weight:600;font-size:13px;margin:26px 0 10px}
+.pref-box{border-radius:16px;border:1px solid var(--org-line);padding:4px 8px;background:var(--surface)}
+.pref-box>*{display:flex;align-items:center;justify-content:start;width:100%;min-height:52px;padding:12px;gap:12px}
+.pref-box>*+*{border-top:1px solid var(--org-line);border-radius:0}
+.pref-box svg:first-child{color:var(--org-accent)}.pref-box kbd{font-size:12px}
+.mode-picker{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.mode-picker button{flex-direction:column;padding:5px 5px 10px;border:1px solid var(--org-line);font-size:13px;border-radius:14px;background:var(--surface)}
+.mode-picker button[aria-pressed=true]{border-color:var(--org-accent)}
+.mode-preview{position:relative;width:100%;height:clamp(66px,12vw,118px);border-radius:10px;overflow:hidden;background:radial-gradient(ellipse at 42% 75%,#ffc19d,transparent 45%),linear-gradient(#343976,#9a76b8 44%,#f09ca7 70%,#665589 71%,#312e69)}
+.mode-preview:not(.widgets)::before{content:'';position:absolute;inset:0;background:#3f346b;clip-path:polygon(0 46%,32% 68%,60% 66%,85% 40%,100% 48%,100% 72%,0 71%)}
+.mode-preview.widgets{background:linear-gradient(135deg,#153e74,#367cc5 60%,#364799)}
+.mode-preview i{position:absolute;background:#ffffff4d;border:1px solid #ffffff66;border-radius:4px;left:16%;width:25%;height:35%;top:29%}
+.mode-preview i+i{left:auto;right:7%;height:42%}.mode-preview i:last-of-type{width:42%;height:10%;top:84%;left:29%}
+.mode-preview.desktop:after{content:'';position:absolute;left:5%;top:9%;width:6px;height:7px;border-radius:1px;background:#fff;box-shadow:0 12px #ffe38b,0 24px #e4f4ff,0 36px #96ebff}
+ .mode-preview svg{position:absolute;right:6px;top:6px;border-radius:50%;background:white;color:#403873;padding:2px;stroke-width:3}
+ .logo-picker{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}.logo-picker button{display:grid;justify-items:center;gap:7px;padding:12px 6px;border:1px solid var(--org-line);background:var(--surface);border-radius:14px}.logo-picker button[aria-pressed=true]{border-color:var(--org-accent);background:var(--org-tint)}.logo-picker .logo{width:42px;height:42px;color:var(--org-accent)}.logo-picker small{font-size:11px;color:var(--org-muted)}
+.plugins{display:flex;flex-direction:column}
+.catalog-tools,.catalog-bottom,.plug-top{display:flex;align-items:center;gap:6px}
+.catalog-tools{padding:18px 24px 16px}
+.catalog-tools label{display:flex;align-items:center;gap:8px;padding:0 12px;height:37px;border:1px solid var(--org-line);border-radius:12px;background:var(--surface);margin-left:auto;width:min(36%,250px);color:var(--org-muted)}
+.catalog-tools label:focus-within{border-color:var(--org-accent)}
+.catalog-tools input[type=search]{background:transparent;outline:none;border:none;margin:0;padding:0;color:var(--ink)}
+.catalog-scroll{flex:1;padding:0 24px 16px}
+.catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,226px),1fr));gap:12px}
+.catalog article{display:flex;flex-direction:column;background:linear-gradient(135deg,color-mix(in srgb,var(--art) 7%,transparent),transparent 62%),var(--surface);border:1px solid var(--org-line);border-radius:17px;padding:15px 16px 10px}
+.plug-icon{width:36px;height:36px;display:grid;place-items:center;background:color-mix(in srgb,var(--art) 15%,transparent);color:var(--art);border-radius:11px;margin-right:4px}
+.plug-icon svg{width:21px;height:21px}
+[data-style='2'] .plug-icon{color:color-mix(in srgb,var(--art) 55%,black);background:color-mix(in srgb,var(--art) 24%,white)}
+.plug-top b{font-size:15px}.plug-top .uninstall{margin-left:auto;padding:8px;color:var(--org-muted)}
+.plug-top .uninstall:hover{background:#ef536f25;color:#fe879d}[data-style='2'] .uninstall:hover{color:#992d4a}
+.catalog article p{flex:1;margin:12px 0;line-height:1.55}
+.catalog .plug-switch{color:var(--org-muted);justify-content:space-between;font-size:13px;margin:0 -6px;padding:7px 6px}
+.catalog .plug-switch[aria-checked=true]{color:var(--org-accent)}
+.catalog-bottom{border-top:1px solid var(--org-line);padding:8px 22px;color:var(--org-muted);font-size:13px}
+.safe-notice{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 15px;margin-bottom:16px;border:1px solid color-mix(in srgb,#f4c56a 42%,var(--org-line));border-radius:15px;background:color-mix(in srgb,#f4c56a 10%,transparent)}.safe-notice>div{display:grid;gap:4px;min-width:0}.safe-notice b{color:#ffd98a;font-size:14px}.safe-notice span{color:var(--org-muted);font-size:12px}.safe-notice button{flex:none;background:color-mix(in srgb,#f4c56a 16%,transparent);color:#ffd98a;border:1px solid color-mix(in srgb,#f4c56a 34%,transparent)}
+.catalog-bottom button{margin-left:auto}.no-results{display:grid;justify-items:center;gap:16px;margin-top:12vh;color:var(--org-muted)}
+@media(max-width:690px){.preferences{display:flex;flex-direction:column}.pref-sidebar{flex-direction:row;flex:none;padding:7px;border:0;scrollbar-width:thin}.pref-sidebar button{font-size:13px;padding:9px 11px;gap:6px}.catalog-tools{padding:12px}.catalog-scroll{padding-inline:12px}.catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.catalog article{padding:12px}.pref-scroll{padding-block:16px}}
+@media(max-width:580px){.pref-sidebar button{flex:1;justify-content:center;padding:9px 6px}.pref-sidebar button svg{display:none}.pref-sidebar button:last-child{margin-top:0}.pref-sidebar{gap:2px}}
+@media(prefers-reduced-motion:reduce){.native-panel *{transition:none!important;animation:none!important}}
+</style>
