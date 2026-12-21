@@ -347,6 +347,62 @@ fn set_dock_always_on_top(app:tauri::AppHandle,host:State<'_,Host>,enabled:bool)
   Ok(())
 }
 
+fn unix_seconds()->u64{
+  std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+fn run_shutdown(args:&[&str])->R<()>{
+  #[cfg(windows)] {
+    let output=hidden_command("shutdown").args(args).output().map_err(|_|"无法执行系统电源操作".to_string())?;
+    if output.status.success(){return Ok(())}
+    return Err("无法执行系统电源操作，请确认系统支持该功能".into());
+  }
+  #[cfg(not(windows))] {let _=args;Err("当前平台不支持电源操作".into())}
+}
+fn clear_shutdown_record(host:&State<'_,Host>)->R<()>{
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  if s.cfg.shutdown_at.is_none(){return Ok(())}
+  let mut n=s.cfg.clone();n.shutdown_at=None;s.commit(n,None)
+}
+#[tauri::command]
+fn power_action(host:State<'_,Host>,action:String)->R<()>{
+  match action.as_str(){
+    "shutdown"=>{
+      let _=run_shutdown(&["/a"]);
+      run_shutdown(&["/s","/t","0","/f"])?;
+      clear_shutdown_record(&host)?;
+    }
+    "hibernate"=>{run_shutdown(&["/h"])?;}
+    _=>return Err("未知电源操作".into()),
+  }
+  Ok(())
+}
+#[tauri::command]
+fn schedule_shutdown(host:State<'_,Host>,seconds:u64)->R<()>{
+  if !(60..=30*24*60*60).contains(&seconds){return Err("定时关机需在 1 分钟到 30 天之间".into())}
+  let timeout=seconds.to_string();
+  let _=run_shutdown(&["/a"]);
+  run_shutdown(&["/s","/t",&timeout,"/f"])?;
+  let deadline=unix_seconds().saturating_add(seconds);
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  let mut n=s.cfg.clone();n.shutdown_at=Some(deadline);s.commit(n,None)
+}
+#[tauri::command]
+fn cancel_shutdown(host:State<'_,Host>)->R<()>{
+  let _=run_shutdown(&["/a"]);
+  clear_shutdown_record(&host)
+}
+#[tauri::command]
+fn shutdown_status(host:State<'_,Host>)->R<Option<u64>>{
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  let Some(deadline)=s.cfg.shutdown_at else{return Ok(None)};
+  let now=unix_seconds();
+  if deadline<=now{
+    let mut n=s.cfg.clone();n.shutdown_at=None;let _=s.commit(n,None);
+    return Ok(None)
+  }
+  Ok(Some(deadline-now))
+}
+
 #[tauri::command]
 fn set_dock_position(host:State<'_,Host>,edge:u8,offset:f64,x:Option<i32>,y:Option<i32>)->R{
   if edge>3||!offset.is_finite()||!(4.0..=96.0).contains(&offset){return Err("Dock 位置无效".into())}
@@ -381,5 +437,5 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|a
     .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
-     bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate
+     power_action,schedule_shutdown,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate
  ]).run(tauri::generate_context!()).expect("XStar 启动失败")}

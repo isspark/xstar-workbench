@@ -7,6 +7,30 @@
 .start-shell {position:relative;display:flex;flex-direction:column;height:min(600px,calc(90vh - 72px));min-height:0}
 .start-top,.start-nav,.start-search,.start-heading {display:flex;align-items:center;flex:none}
 .start-top {padding:22px var(--start-pad) 12px;gap:20px}
+.start-power-wrap {position:relative;display:flex;align-items:center;flex:none}
+.start-shell .start-power-toggle {display:flex;align-items:center;justify-content:center;gap:7px;height:44px;min-width:44px;padding:0 12px;border:1px solid var(--start-rule);border-radius:13px;background:var(--start-hover);color:var(--start-muted);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.start-shell .start-power-toggle:hover,.start-shell .start-power-toggle[aria-expanded=true] {color:var(--start-accent);background:var(--start-soft);border-color:color-mix(in srgb,var(--start-accent) 42%,var(--start-rule))}
+.start-shell .start-power-toggle.scheduled {color:var(--start-accent);background:var(--start-soft);border-color:color-mix(in srgb,var(--start-accent) 48%,var(--start-rule))}
+.start-power-toggle svg {width:18px;height:18px;flex:none}
+.start-power-count {font-weight:600;letter-spacing:.02em}
+.start-power {top:calc(100% + 8px);right:0;display:flex;flex-direction:column;width:min(252px,calc(100vw - 48px));max-height:min(430px,calc(100vh - 120px));padding:6px}
+.start-power button {display:flex;align-items:center;justify-content:flex-start;gap:9px;width:100%;text-align:left}
+.start-power>button svg {width:16px;height:16px;flex:none;color:var(--start-accent)}
+.start-power>button[aria-pressed=true] {color:var(--start-accent);background:var(--start-soft);font-weight:600}
+.start-power-active {display:flex;align-items:center;gap:8px;margin-bottom:4px;padding:9px 10px;border-radius:10px;background:var(--start-soft);color:var(--start-accent);font-size:12px;font-variant-numeric:tabular-nums}
+.start-power-active>svg {width:15px;height:15px;flex:none}
+.start-power-active span {flex:1;min-width:0}
+.start-power-active b {font-size:13px}
+.start-power-active button {width:auto!important;padding:5px 8px;border-radius:7px;font-size:12px;background:var(--start-hover);color:var(--start-muted)}
+.start-power-schedule {display:grid;gap:8px;margin-top:4px;padding:10px 4px 4px;border-top:1px solid var(--start-rule)}
+.start-power-schedule label {display:grid;gap:6px;padding:0 6px;font-size:12px;color:var(--start-muted)}
+.start-power-schedule input {width:100%;height:36px;box-sizing:border-box;padding:0 10px;border:1px solid var(--start-rule);border-radius:9px;background:var(--start-hover);color:var(--ink);font-size:14px;outline:none}
+.start-power-schedule input:focus {border-color:var(--start-accent);box-shadow:0 0 0 2px var(--start-soft)}
+.start-power .start-power-presets {display:flex;gap:5px}
+.start-power .start-power-presets button {flex:1;justify-content:center;width:auto;padding:7px 4px;border:1px solid var(--start-rule);border-radius:8px;font-size:11px;color:var(--start-muted);background:transparent}
+.start-power .start-power-presets button:hover {color:var(--start-accent);background:var(--start-soft)}
+.start-power .start-power-start {justify-content:center;margin-top:2px;background:var(--start-soft);color:var(--start-accent);font-weight:600}
+.start-power button:disabled {opacity:.55;cursor:default}
 .start-top h2 {margin:0;gap:10px;white-space:nowrap;font-size:20px;letter-spacing:.04em}
 .start-back {display:grid;place-items:center;flex:none;padding:7px;border-radius:9px;color:var(--start-muted)}
 .start-back:hover {background:var(--start-soft);color:var(--start-accent)}
@@ -81,12 +105,14 @@
   .start-shelf .start-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .start-grid{grid-template-columns:minmax(0,1fr)}
   .start-top{gap:12px}
+  .start-power {width:min(236px,calc(100vw - 32px))}
 }
 @media(max-width:490px){
   .start-shell .launch-tools button{flex-direction:column;gap:5px;font-size:12px}
   .start-nav{gap:1px}.start-nav button,.start-nav .start-index-toggle{padding:7px 6px;font-size:12px}
   .start-brand,.start-count,.start-index-toggle svg{display:none}
   .start-top h2{font-size:16px}.start-search{padding-inline:9px;gap:6px}.start-search input{font-size:12px}
+  .start-shell .start-power-toggle{padding-inline:9px;gap:5px;font-size:12px}
 }
 @media(max-height:590px){
   .start-top{padding-block:12px 8px}.start-nav{padding-bottom:8px}.start-shell>.launch-tools{padding-block:6px}

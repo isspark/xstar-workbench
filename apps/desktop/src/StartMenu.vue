@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {AppWindow,ArrowUpRight,Check,ChevronDown,Clock3,Ellipsis,File,Folder,FolderPlus,LayoutGrid,PanelBottom,Pin,PinOff,Search,SearchX,X} from 'lucide-vue-next'
+import {AppWindow,ArrowUpRight,Check,ChevronDown,Clock3,Ellipsis,File,Folder,FolderPlus,LayoutGrid,Moon,PanelBottom,Pin,PinOff,Power,Search,SearchX,Timer,X} from 'lucide-vue-next'
 import ProgramIcon from './ProgramIcon.vue'
 import {fileKey} from './fileLibrary'
 import {alphabetic,refreshPrograms,launchProgram,loadIcons,readRecent,clearRecent,programName,type Card} from './programs'
@@ -22,6 +22,8 @@ const history=ref(readRecent()),favorites=ref<string[]>([])
 const root=ref<HTMLElement>(),list=ref<HTMLElement>(),search=ref<HTMLInputElement>(),popup=ref<HTMLElement>()
 const selected=ref(''),menu=ref<{row:Result;key:string;left:number;top:number}>(),indexOpen=ref(false)
 const expanded=ref(false)
+const powerOpen=ref(false),powerMode=ref<'menu'|'schedule'>('menu'),shutdownLeft=ref<number|null>(null),shutdownMinutes=ref(30),powerBusy=ref(false)
+const presets=[15,30,60,120]
 try{
   const ids=JSON.parse(localStorage.getItem('xstar-start-pins')??'[]')
   if(Array.isArray(ids))favorites.value=ids.filter(id=>typeof id==='string')
@@ -78,19 +80,64 @@ const visibleRows=(s:Section)=>s.shelf==='pins'&&!expanded.value?s.rows.slice(0,
 const rowKey=(s:Section,r:Result)=>(s.shelf??'list')+':'+r.id
 const ordered=computed(()=>sections.value.flatMap(s=>visibleRows(s).map(row=>({row,key:rowKey(s,row)}))))
 
-function dismiss(){menu.value=undefined;indexOpen.value=false}
+function formatCountdown(total:number){
+  const seconds=Math.max(0,Math.floor(total)),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60),rest=seconds%60
+  const pad=(value:number)=>String(value).padStart(2,'0')
+  return hours?`${hours}:${pad(minutes)}:${pad(rest)}`:`${pad(minutes)}:${pad(rest)}`
+}
+const countdown=computed(()=>shutdownLeft.value==null?'':formatCountdown(shutdownLeft.value))
+function dismiss(){menu.value=undefined;indexOpen.value=false;powerOpen.value=false;powerMode.value='menu'}
 function outside(e:Event){
-  if(!(e.target as Element).closest('.start-flyout,.start-more,.start-index-toggle'))dismiss()
+  if(!(e.target as Element).closest('.start-flyout,.start-more,.start-index-toggle,.start-power-toggle'))dismiss()
 }
 function escape(e:Event){
-  if(menu.value||indexOpen.value){e.preventDefault();dismiss();search.value?.focus()}
+  if(menu.value||indexOpen.value||powerOpen.value){e.preventDefault();dismiss();search.value?.focus()}
   else if(query.value){e.preventDefault();resetSearch()}
+}
+function togglePower(){
+  menu.value=undefined;indexOpen.value=false
+  powerOpen.value=!powerOpen.value;powerMode.value='menu'
+}
+function openSchedule(){
+  powerMode.value=powerMode.value==='schedule'?'menu':'schedule'
+  if(powerMode.value==='schedule'&&shutdownLeft.value!=null)shutdownMinutes.value=Math.max(1,Math.ceil(shutdownLeft.value/60))
+}
+async function refreshShutdownStatus(){
+  try{shutdownLeft.value=await invoke<number|null>('shutdown_status')}catch{/* Keep the last known state if status cannot be read. */}
+}
+async function power(action:'shutdown'|'hibernate'){
+  if(powerBusy.value)return
+  if(action==='shutdown'&&!confirm('确定要立刻关机吗？'))return
+  powerBusy.value=true
+  try{
+    await invoke('power_action',{action})
+    if(action==='shutdown')shutdownLeft.value=null
+    powerOpen.value=false
+    emit('done')
+  }catch(e){emit('error',e)}finally{powerBusy.value=false}
+}
+async function schedulePowerOff(){
+  if(powerBusy.value)return
+  const minutes=Math.floor(Number(shutdownMinutes.value))
+  if(!Number.isFinite(minutes)||minutes<1||minutes>43200){emit('error','定时关机时间需为 1 到 43200 分钟');return}
+  powerBusy.value=true
+  try{
+    await invoke('schedule_shutdown',{seconds:minutes*60})
+    await refreshShutdownStatus()
+    powerMode.value='menu'
+  }catch(e){emit('error',e)}finally{powerBusy.value=false}
+}
+async function cancelShutdown(){
+  if(powerBusy.value)return
+  powerBusy.value=true
+  try{await invoke('cancel_shutdown');shutdownLeft.value=null;powerMode.value='menu'}
+  catch(e){emit('error',e)}finally{powerBusy.value=false}
 }
 function resetSearch(){query.value='';search.value?.focus()}
 function filter(key:keyof typeof categories){category.value=key;search.value?.focus()}
 watch([category,query],()=>{dismiss();selected.value='';list.value?.scrollTo(0,0)})
 async function toggleIndex(){
-  menu.value=undefined
+  menu.value=undefined;powerOpen.value=false
   indexOpen.value=!indexOpen.value
   await nextTick()
   if(indexOpen.value)root.value?.querySelector<HTMLButtonElement>('.alphabet button:enabled')?.focus({preventScroll:true})
@@ -120,7 +167,7 @@ function searchKey(e:KeyboardEvent){
 async function actions(e:MouseEvent,row:Result,key:string){
   if(row.task)return
   if(menu.value?.key===key){dismiss();return}
-  indexOpen.value=false
+  indexOpen.value=false;powerOpen.value=false
   const anchor=(e.currentTarget as HTMLElement).closest('.start-row')!.getBoundingClientRect()
   const area=root.value!.getBoundingClientRect()
   menu.value={row,key,left:0,top:0}
@@ -160,13 +207,15 @@ const observer=new IntersectionObserver(entries=>{
   void loadIcons(ids)
 },{rootMargin:'300px'})
 const vLazy={mounted:(el:HTMLElement)=>{if(el.dataset.program)observer.observe(el)},unmounted:(el:HTMLElement)=>observer.unobserve(el)}
-let disposed=false,dialog:HTMLDialogElement|null
+let disposed=false,dialog:HTMLDialogElement|null,powerTick=0
 onMounted(async()=>{
   dialog=root.value!.closest('dialog')
   dialog?.addEventListener('cancel',escape)
   document.addEventListener('pointerdown',outside,true)
   document.addEventListener('focusin',outside,true)
   window.addEventListener('resize',dismiss)
+  void refreshShutdownStatus()
+  powerTick=window.setInterval(()=>{void refreshShutdownStatus()},1000)
   const [a,f]=await Promise.allSettled([refreshPrograms(),invoke<Entry[]>('desktop_entries')])
   if(disposed)return
   if(a.status==='rejected')emit('error',a.reason)
@@ -179,7 +228,7 @@ onMounted(async()=>{
   }
 })
 onUnmounted(()=>{
-  disposed=true;observer.disconnect();dialog?.removeEventListener('cancel',escape)
+  disposed=true;observer.disconnect();clearInterval(powerTick);dialog?.removeEventListener('cancel',escape)
   document.removeEventListener('pointerdown',outside,true);document.removeEventListener('focusin',outside,true)
   window.removeEventListener('resize',dismiss)
 })
@@ -192,6 +241,27 @@ onUnmounted(()=>{
         <Search/>
         <input ref="search" v-model="query" type="search" aria-label="全局搜索" autofocus placeholder="搜索应用、桌面文件和窗口" @keydown="searchKey">
         <button v-if="query" aria-label="清空搜索" @click="resetSearch"><X/></button>
+      </div>
+      <div class="start-power-wrap">
+        <button type="button" class="start-power-toggle" :class="{scheduled:shutdownLeft!=null}" :aria-expanded="powerOpen" :aria-label="shutdownLeft!=null?'电源选项，距离定时关机 '+countdown:'电源选项'" :title="shutdownLeft!=null?'定时关机剩余 '+countdown:'电源选项'" @click="togglePower">
+          <Power/>
+          <span v-if="shutdownLeft!=null" class="start-power-count">{{countdown}}</span>
+        </button>
+        <div v-if="powerOpen" class="start-flyout start-power" role="menu" aria-label="电源选项">
+          <div v-if="shutdownLeft!=null" class="start-power-active" role="status"><Timer/><span><b>{{countdown}}</b> 后关机</span><button type="button" :disabled="powerBusy" @click="cancelShutdown">取消</button></div>
+          <button type="button" role="menuitem" :disabled="powerBusy" @click="power('shutdown')"><Power/>立刻关机</button>
+          <button type="button" role="menuitem" :disabled="powerBusy" :aria-pressed="powerMode==='schedule'" @click="openSchedule"><Timer/>定时关机</button>
+          <button type="button" role="menuitem" :disabled="powerBusy" @click="power('hibernate')"><Moon/>休眠</button>
+          <div v-if="powerMode==='schedule'" class="start-power-schedule">
+            <label>多少分钟后关机
+              <input v-model.number="shutdownMinutes" type="number" min="1" max="43200" inputmode="numeric" aria-label="定时关机分钟数" @keydown.enter.prevent="schedulePowerOff">
+            </label>
+            <div class="start-power-presets">
+              <button v-for="m in presets" :key="m" type="button" @click="shutdownMinutes=m">{{m<60?m+' 分钟':m/60+' 小时'}}</button>
+            </div>
+            <button type="button" class="start-power-start" :disabled="powerBusy" @click="schedulePowerOff"><Timer/>开始倒计时</button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="start-nav" role="group" aria-label="搜索范围">
