@@ -1,19 +1,19 @@
 import {invoke} from '@tauri-apps/api/core'
 
-const defaults={launcher:[760,672],group:[838,624],metrics:[570,430],ai:[560,540],windows:[570,438],plugins:[856,700],settings:[816,642],studio:[900,720]}
-type Page=keyof typeof defaults
-function bounds(page:Page){
-  return [-2147483648,-2147483648,...defaults[page]]
-}
+// All pages live in one shell window. Switching tabs only changes the content,
+// so the frame stays stable across the entire session.
+const frame:[number,number]=[1040,760]
+// CSS pixels become physical pixels through the WebView's own devicePixelRatio.
+// Tauri's window scale factor can report 1 on displays using custom scaling,
+// which made panels open at a fraction of their designed size there.
+function pixelRatio(){return Math.max(0.5,Math.min(4,window.devicePixelRatio||1))}
 
-// Every page opens at its canonical frame. Movement and resizing are only
-// temporary for the current open window and are discarded on the next open.
 export function usePageWindow(){
   let serial=0
-  async function present(page:Page){
+  async function present(){
     const request=++serial
     if(request!==serial)return
-    await invoke('present_panel',{bounds:bounds(page)})
+    await invoke('present_panel',{bounds:[-2147483648,-2147483648,...frame],scale:pixelRatio()})
   }
   return {present}
 }

@@ -10,6 +10,7 @@ body.native-panel.editing{background:transparent}
   --ui:#59489e;--fg:#202542;--muted:#555d76;--hair:#24204f20;--cell:#25205008;--active:#59489e1c;--rail:#f6f4ff;
   background:linear-gradient(135deg,#eeebff,#fafaff);border-color:#24204f22
 }
+.native-panel .shell-studio-slot>#workshop{position:absolute;inset:0;z-index:1;border:0;border-radius:0;box-shadow:none}
 .native-panel #workshop button{font-size:13px;color:inherit}
 .native-panel #workshop button:hover{background:var(--active)}
 .native-panel #workshop button:focus-visible{outline:2px solid var(--ui);outline-offset:-2px}

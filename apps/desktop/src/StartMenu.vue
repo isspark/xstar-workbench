@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {AppWindow,ArrowUpRight,Check,ChevronDown,ChevronLeft,Clock3,Ellipsis,File,Folder,FolderPlus,LayoutGrid,PanelBottom,Pin,PinOff,Search,SearchX,X} from 'lucide-vue-next'
+import {AppWindow,ArrowUpRight,Check,ChevronDown,Clock3,Ellipsis,File,Folder,FolderPlus,LayoutGrid,PanelBottom,Pin,PinOff,Search,SearchX,X} from 'lucide-vue-next'
 import ProgramIcon from './ProgramIcon.vue'
 import {fileKey} from './fileLibrary'
 import {alphabetic,refreshPrograms,launchProgram,loadIcons,readRecent,clearRecent,programName,type Card} from './programs'
 import {apps,type DockItem,type Task} from './dockTasks'
 
-const props=defineProps<{items:DockItem[];cards:Card[];canEdit:boolean;saving:boolean;dock:boolean;canBack?:boolean}>()
-const emit=defineEmits<{done:[],back:[],error:[message:unknown],activate:[task:Task],add:[card:string,id:string],manage:[],pinDock:[id:string,fixed:boolean]}>()
+const props=defineProps<{items:DockItem[];cards:Card[];canEdit:boolean;saving:boolean;dock:boolean}>()
+const emit=defineEmits<{done:[],error:[message:unknown],activate:[task:Task],add:[card:string,id:string],manage:[],pinDock:[id:string,fixed:boolean]}>()
 const dockPin=computed(()=>props.items.find(i=>i.pinned&&i.id===menu.value?.row.id))
 type Entry={id:string;name:string;folder?:boolean}
 type Result=Entry & {kind:'app'|'desktop'|'window';task?:Task;letter?:string}
@@ -188,13 +188,11 @@ onUnmounted(()=>{
 <template>
   <div ref="root" class="start-shell">
     <div class="start-top">
-      <h2 id="dialog-title"><button v-if="canBack" class="start-back" aria-label="返回上一页" title="返回上一页" @click="emit('back')"><ChevronLeft/></button><slot/>开始</h2>
       <div class="start-search">
         <Search/>
         <input ref="search" v-model="query" type="search" aria-label="全局搜索" autofocus placeholder="搜索应用、桌面文件和窗口" @keydown="searchKey">
         <button v-if="query" aria-label="清空搜索" @click="resetSearch"><X/></button>
       </div>
-      <button class="start-close" aria-label="关闭" title="关闭 (Esc)" @click="emit('done')"><X/></button>
     </div>
     <div class="start-nav" role="group" aria-label="搜索范围">
       <button v-for="(label,key) in categories" :key="key" :aria-pressed="category===key" @click="filter(key)">{{label}}</button>

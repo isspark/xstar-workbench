@@ -9,6 +9,20 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static MANUAL_POSITION: AtomicBool = AtomicBool::new(false);
 static TRAY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+// CSS pixels in the WebView map to physical pixels through its own
+// devicePixelRatio. Tauri's window.scale_factor() can report 1 on displays with
+// custom scaling, which made CSS-sized windows shrink to 1/ratio of their
+// content. Prefer the ratio measured by the page, and fall back to Tauri only
+// when the page did not send a sane value.
+pub(crate) fn css_scale(window: &WebviewWindow, reported: Option<f64>) -> f64 {
+    if let Some(scale) = reported {
+        if scale.is_finite() && (0.5..=4.0).contains(&scale) {
+            return scale;
+        }
+    }
+    window.scale_factor().map(|s| s.clamp(0.5, 4.0)).unwrap_or(1.)
+}
 #[tauri::command]
 pub async fn hotkeys(app: AppHandle, enabled: Option<bool>) -> R<Vec<String>> {
     #[cfg(windows)]
@@ -50,21 +64,14 @@ pub fn apply_topmost(window: &WebviewWindow, enabled: bool) -> R {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SetWindowPos, HWND_TOP, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+            SetWindowPos, HWND_TOP, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
             SWP_NOACTIVATE, SWP_SHOWWINDOW, ShowWindow, SW_SHOWNOACTIVATE,
-            GWL_STYLE, WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINIMIZEBOX,
-            WS_MAXIMIZEBOX, WS_BORDER, WS_DLGFRAME, WS_POPUP, WS_VISIBLE, SWP_FRAMECHANGED,
         };
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-        if window.label() == "desktop-dock" {
-            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            let clean = (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_BORDER | WS_DLGFRAME)) | WS_POPUP | WS_VISIBLE;
-            if clean != style {
-                SetWindowLongW(hwnd, GWL_STYLE, clean as i32);
-                let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            }
-        }
+        // Do not turn the Dock into a bare WS_POPUP window here. Keeping the
+        // styles tao creates for an undecorated window (as the desktop and
+        // page windows do) is what keeps WebView2 from painting its classic
+        // title bar over the transparent Dock when the window gets focus.
         // A non-topmost Dock still has to sit above the full-screen desktop
         // surface. HWND_NOTOPMOST places it below that surface and makes the
         // window look and behave as if it were hidden. HWND_TOP preserves the
@@ -83,18 +90,6 @@ pub fn apply_topmost(window: &WebviewWindow, enabled: bool) -> R {
         }
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn clip_dock_window(window: &WebviewWindow) -> R {
-    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
-    let hwnd=window.hwnd().map_err(|e|e.to_string())?.0;
-    let size=window.outer_size().map_err(|e|e.to_string())?;
-    let radius=(size.height.min(size.width)/3).clamp(12,32) as i32;
-    let region=unsafe{CreateRoundRectRgn(0,0,size.width as i32+1,size.height as i32+1,radius,radius)};
-    if region.is_null(){return Err("无法创建 Dock 窗口区域".into())}
-    if unsafe{SetWindowRgn(hwnd,region,1)}==0{unsafe{DeleteObject(region)};return Err("无法设置 Dock 窗口区域".into())}
     Ok(())
 }
 
@@ -137,16 +132,16 @@ pub fn prepare_desktop_dock(app:&AppHandle)->R {
         }).map_err(|e|e.to_string())
 }
 
-pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool)->R<bool>{
+pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool,scale:Option<f64>)->R<bool>{
     let window=match app.get_webview_window("desktop-dock"){Some(w)=>w,None=>return Ok(false)};
     if width<120||height<40||width>4000||height>4000{return Err("Dock 尺寸无效".into())}
     let (theme,topmost)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(s.cfg.theme.clone(),s.cfg.dock_always_on_top)};
-    let scale=window.scale_factor().map_err(|e|e.to_string())?;
+    let scale=css_scale(&window,scale);
     let new_size=tauri::PhysicalSize::new((width as f64*scale).round() as u32,(height as f64*scale).round() as u32);
     let (x,y)=if place {
         if let Some(monitor)=window.current_monitor().map_err(|e|e.to_string())? {
             let area=monitor.work_area();
-            dock_coordinates(&theme,area.position.x,area.position.y,area.size.width as i32,area.size.height as i32,monitor.scale_factor(),new_size.width,new_size.height)
+            dock_coordinates(&theme,area.position.x,area.position.y,area.size.width as i32,area.size.height as i32,scale,new_size.width,new_size.height)
         } else {
             let old_pos=window.outer_position().map_err(|e|e.to_string())?;
             (old_pos.x,old_pos.y)
@@ -173,7 +168,10 @@ pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool)->R<bo
         window.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
     }
     apply_topmost(&window,topmost)?;
-    #[cfg(windows)] clip_dock_window(&window)?;
+    // Do not clip the Dock with SetWindowRgn: setting a window region makes
+    // DWM turn off non-client rendering for this window, so the classic white
+    // title bar is painted over the Dock as soon as it receives focus. The
+    // page already renders rounded corners on a transparent window.
     Ok(true)
 }
 
@@ -195,9 +193,10 @@ pub fn begin_desktop_dock_drag(app:AppHandle)->R<bool>{
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos,SendMessageW,WM_NCLBUTTONDOWN,HTCAPTION};
         let hwnd=window.hwnd().map_err(|e|e.to_string())?.0;
-        // The Dock is a borderless WS_POPUP, so WebView2's startDragging has
-        // no caption hit-test to promote. Forward the current mouse press as
-        // a native caption press and let DefWindowProc run the move loop.
+        // WebView2's startDragging relies on the window manager's caption
+        // hit-test, which the transparent Dock does not expose reliably.
+        // Forward the current mouse press as a native caption press and let
+        // DefWindowProc run the move loop.
         let mut point=windows_sys::Win32::Foundation::POINT{x:0,y:0};
         ReleaseCapture();
         GetCursorPos(&mut point);
@@ -208,7 +207,7 @@ pub fn begin_desktop_dock_drag(app:AppHandle)->R<bool>{
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
-pub struct DockAnchor { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+pub struct DockAnchor { pub x: i32, pub y: i32, pub width: i32, pub height: i32, #[serde(default)] pub scale: f64 }
 
 #[tauri::command]
 pub async fn open_dock_tray(app:AppHandle,anchor:DockAnchor)->R<bool>{
@@ -232,7 +231,11 @@ pub async fn open_dock_tray(app:AppHandle,anchor:DockAnchor)->R<bool>{
         }
     }
     let dock=app.get_webview_window("desktop-dock").ok_or("找不到 Dock")?;
-    let width=364i32; let height=440i32;
+    // The anchor arrives in physical pixels, so the panel size has to be scaled
+    // the same way. Treating the CSS size as physical clipped the tray on HiDPI
+    // displays.
+    let scale=css_scale(&dock,if anchor.scale>0. {Some(anchor.scale)}else{None});
+    let width=(364.*scale).round() as i32; let height=(440.*scale).round() as i32;
     let x=anchor.x+(anchor.width-width)/2;
     let y=if anchor.y>=height+10 {anchor.y-height-10}else{anchor.y+anchor.height+10};
     open_dock_tray_at(app,dock,x,y,width,height)
@@ -244,7 +247,7 @@ fn open_dock_tray_at(app:AppHandle,_dock:WebviewWindow,x:i32,y:i32,width:i32,hei
         None=>{
             let w=tauri::WebviewWindowBuilder::new(&app,"dock-tray",tauri::WebviewUrl::App("dock-tray.html".into()))
                 .title("XStar · 系统区").decorations(false).shadow(false).transparent(true).resizable(false)
-                .skip_taskbar(true).focused(true).always_on_top(true).visible(true).inner_size(width as f64,height as f64).build().map_err(|e|e.to_string())?;
+                .skip_taskbar(true).focused(true).always_on_top(true).visible(true).inner_size(364.,440.).build().map_err(|e|e.to_string())?;
             w
         }
     };
@@ -490,8 +493,11 @@ pub fn bar_action(app: AppHandle, action: String) -> R {
             // Send the request to the page owner. The panel is prepared at
             // startup, so routing through the desktop would duplicate the
             // request and race the dialog lifecycle.
-            if let Some(panel)=app.get_webview_window("panel") {
-                panel.emit("open-panel", action).map_err(|e| e.to_string())
+            if app.get_webview_window("panel").is_some() {
+                // Emit to the panel only. WebviewWindow::emit broadcasts to every
+                // webview, which would make the desktop forward the same action
+                // back and toggle the unified window closed again.
+                app.emit_to("panel", "open-panel", action).map_err(|e| e.to_string())
             } else {
                 app.emit_to("main", "open-panel", action).map_err(|e| e.to_string())
             }

@@ -12,6 +12,7 @@ import {useThumbnails} from './dockTasks'
 type Theme={color?:string;opacity?:number;blur?:number;radius?:number;border?:number;shadow?:number;style?:number;size?:number;icons?:number;iconRadius?:number;iconInnerSize?:number;iconInnerRadius?:number;iconArtRadius?:number;iconBg?:number;iconBgColor?:string;iconSize?:number;dock?:number;dockDirection?:number;dockSize?:number;dockOpacity?:number;dockGap?:number;dockRadius?:number;dockInset?:number;dockOffset?:number}
 type Config={pins:string[];cards:unknown[]|null;theme:Theme}
 const pins=ref<string[]>([]),theme=ref<Theme>({}),error=ref(''),dragging=ref(''),expanded=ref(''),trayOpen=ref(false)
+const limit=ref(0)
 const reorderGhost=ref<{item:DockItem;x:number;y:number}|undefined>()
 const stops:UnlistenFn[]=[]
 const {preview,clear}=useThumbnails()
@@ -21,6 +22,7 @@ const shared=globalThis as typeof globalThis & {logo?:string;logoVariants?:Recor
 const logo=shared.logo||shared.logoVariants?.dawn||''
 let suppressClick=false
 let resizeTimer=0,lastMeasured='',placeDock=true,forcePlace=false,lastResizeAt=0,sizeKey=''
+let healTimer=0,retryTimer=0,retries=0,frameObserver:ResizeObserver|undefined
 type DockDrag={pointerId:number;node:HTMLElement;finish:()=>void}
 let dragState:DockDrag|undefined
 type ReorderState={pointerId:number;key:string;node:HTMLElement;axis:'x'|'y';start:number;previous:string[];move:(e:PointerEvent)=>void;end:(e:PointerEvent)=>void}
@@ -41,6 +43,9 @@ const vars=()=>({
   '--dock-blur':`${theme.value.blur??20}px`,
   '--dock-border':`${theme.value.border??30}%`,
   '--dock-shadow':`${theme.value.shadow??20}%`,
+  // The Dock grows with its apps, but must stop at the screen edge and scroll
+  // instead of running past the work area.
+  '--dock-max-width':limit.value?`${limit.value}px`:'none',
 })
 // Older themes stored 2 (circle) and 3 (square). Both are now the rounded
 // square at 50% and 0%, so the saved look survives the picker change.
@@ -74,19 +79,64 @@ async function resizeNativeDock(delay=0){
     window.setTimeout(()=>void applyNativeSize(),180)
   },wait)
 }
+function dockFrame(){return document.querySelector<HTMLElement>('.dock-frame')}
+// CSS pixels map to physical pixels through the WebView's own devicePixelRatio.
+// Tauri's window scale factor can report 1 on displays using custom scaling,
+// which left the native window at 1/ratio of the content and clipped the pill.
+function pixelRatio(){return Math.max(0.5,Math.min(4,window.devicePixelRatio||1))}
+async function measureLimit(){
+  try{
+    const monitor=await currentMonitor().then(v=>v||primaryMonitor())
+    if(!monitor)return
+    const unit=pixelRatio()
+    const inset=theme.value.dockInset??16
+    limit.value=Math.max(260,Math.round(monitor.workArea.size.width/unit-inset*2))
+  }catch{/* Keep the content size when the monitor cannot be read. */}
+}
 async function applyNativeSize(){
-  const frame=document.querySelector<HTMLElement>('.dock-frame');if(!frame)return
+  const frame=dockFrame();if(!frame)return
   const rect=frame.getBoundingClientRect();if(!rect.width||!rect.height)return
   const width=Math.ceil(rect.width),height=Math.ceil(rect.height),measured=`${width}x${height}`
-  const inSync=Math.abs(innerWidth-width)<1&&Math.abs(innerHeight-height)<1
-  if(!forcePlace&&measured===lastMeasured&&inSync)return
+  if(!forcePlace&&measured===lastMeasured&&await windowInSync(width,height))return
   const place=placeDock||forcePlace
   try{
-    await invoke('resize_desktop_dock',{width,height,place})
+    await invoke('resize_desktop_dock',{width,height,place,scale:pixelRatio()})
     lastMeasured=measured
+    retries=0
     if(forcePlace)forcePlace=false
   }
-  catch(e){error.value=String(e)}
+  catch(e){
+    error.value=String(e)
+    // Never leave the Dock clipped because one native resize lost a race with
+    // the window manager: retry a few times with a short backoff.
+    if(retries<5){retries++;clearTimeout(retryTimer);retryTimer=window.setTimeout(()=>void applyNativeSize(),250*retries)}
+  }
+}
+// innerWidth alone can lag behind a native resize, so the real window size is
+// checked too: comparing the viewport with itself would lock a stale size in.
+async function windowInSync(width:number,height:number){
+  if(Math.abs(innerWidth-width)>=1||Math.abs(innerHeight-height)>=1)return false
+  try{
+    const size=await native.innerSize()
+    const unit=pixelRatio()
+    return Math.abs(size.width/unit-width)<1.5&&Math.abs(size.height/unit-height)<1.5
+  }catch{return true}
+}
+// The window must always match the frame the page just laid out. Apps open and
+// close while the Dock is running, so anything that changes the content has to
+// reach the native size again: app count, icons that finish loading, a popup,
+// or a window manager that restored the Dock at an older size.
+let healing=false
+async function healNativeSize(){
+  if(healing)return
+  healing=true
+  try{
+    const frame=dockFrame();if(!frame||!frame.isConnected)return
+    const rect=frame.getBoundingClientRect();if(!rect.width||!rect.height)return
+    const width=Math.ceil(rect.width),height=Math.ceil(rect.height)
+    if(await windowInSync(width,height))return
+    void resizeNativeDock(0)
+  }finally{healing=false}
 }
 async function load(sync=false){
   if(sync){placeDock=true;forcePlace=true}
@@ -94,6 +144,9 @@ async function load(sync=false){
     const cfg=await invoke<Config>('get_config')
     pins.value=Array.isArray(cfg.pins)?cfg.pins:[]
     theme.value=cfg.theme||{}
+    // Resolve the screen limit before the first measurement so an oversized
+    // Dock is already clamped to the work area.
+    await measureLimit()
     if(sync)await invoke('sync_desktop_dock')
     const programsResult=await Promise.allSettled([refreshPrograms(),refreshPortable(pins.value)])
     if(programsResult[0].status==='fulfilled')await loadIcons(pins.value.map(resolvePin))
@@ -127,6 +180,7 @@ async function openTray(){
       y:Math.round(pos.y+rect.top*scale),
       width:Math.round(rect.width*scale),
       height:Math.round(rect.height*scale),
+      scale,
     }:null
     trayOpen.value=await invoke<boolean>('open_dock_tray',{anchor})
   }catch(e){error.value=String(e)}
@@ -155,7 +209,7 @@ async function saveDockPosition(){
     const horizontal=edge<2
     const travel=horizontal?work.size.width:work.size.height
     const extent=horizontal?size.width:size.height
-    const inset=(theme.value.dockInset??16)*Math.max(1,monitor.scaleFactor||1)
+    const inset=(theme.value.dockInset??16)*pixelRatio()
     const along=horizontal?pos.x-work.position.x:pos.y-work.position.y
     const offset=Math.max(4,Math.min(96,(along-inset)/Math.max(1,travel-extent-2*inset)*100))
     await invoke('set_dock_position',{edge,offset,x:Math.round(pos.x),y:Math.round(pos.y)})
@@ -207,12 +261,31 @@ onMounted(async()=>{
   }
   window.addEventListener('pointerdown',outside,true)
   window.addEventListener('blur',()=>{expanded.value=''})
+  window.addEventListener('resize',healNativeSize)
   stops.push(()=>window.removeEventListener('pointerdown',outside,true))
+  stops.push(()=>window.removeEventListener('resize',healNativeSize))
   stops.push(await listen<string[]>('bar-pins',e=>{pins.value=e.payload;void refreshPrograms();void refreshPortable(e.payload)}))
-  stops.push(await listen<boolean>('desktop-dock-enabled',e=>{if(!e.payload)void native.hide()}))
+  stops.push(await listen<boolean>('desktop-dock-enabled',e=>{
+    if(!e.payload){void native.hide();return}
+    // Showing the Dock again (desktop restored, Start closed, taskbar back)
+    // replays it at whatever size the window kept. Re-anchor it to the current
+    // content so it can never come back shorter than its apps.
+    placeDock=true;forcePlace=true
+    void measureLimit()
+    void nextTick(()=>resizeNativeDock(0))
+  }))
   stops.push(await listen('desktop-dock-blur',()=>{expanded.value=''}))
   const channel=new BroadcastChannel('xstar-pages');channel.onmessage=e=>{if(e.data?.themeChanged)void load(true);if(e.data?.themePreview){theme.value=e.data.themePreview;void nextTick(resizeNativeDock)}};channel.postMessage({desktopDockReady:true});stops.push(()=>channel.close())
   await load(false)
+  // The frame is the single source of truth for the native window size. Watch
+  // it directly so icons that finish loading, a new app appearing, or a popup
+  // always reach the window, whatever else the page is doing.
+  const frame=dockFrame()
+  if(frame&&typeof ResizeObserver==='function'){
+    frameObserver=new ResizeObserver(()=>void resizeNativeDock(80))
+    frameObserver.observe(frame)
+  }
+  healTimer=window.setInterval(healNativeSize,2000)
 })
 watch([items,theme],()=>{
   const next=dockSizeKey()
@@ -221,13 +294,18 @@ watch([items,theme],()=>{
   void nextTick(()=>resizeNativeDock(0))
 },{deep:true})
 watch(expanded,()=>void nextTick(()=>resizeNativeDock(0)))
- onUnmounted(()=>{if(dragState){window.removeEventListener('pointerup',dragState.finish,true);window.removeEventListener('pointercancel',dragState.finish,true)}clearTimeout(resizeTimer);clear();stops.forEach(stop=>stop())})
+ onUnmounted(()=>{
+   if(dragState){window.removeEventListener('pointerup',dragState.finish,true);window.removeEventListener('pointercancel',dragState.finish,true)}
+   clearTimeout(resizeTimer);clearTimeout(retryTimer);clearInterval(healTimer)
+   frameObserver?.disconnect();frameObserver=undefined
+   clear();stops.forEach(stop=>stop())
+ })
 </script>
 <template>
   <div class="dock-stage" :data-icons="iconShape" :data-icon-bg="theme.iconBg ?? 0" :class="{popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" :style="vars()">
     <div class="dock-frame" :class="{vertical:vertical(),popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" aria-label="Dock" @mousedown="startDockDrag" @contextmenu.prevent="menu()">
      <div class="dock-shell" :class="{vertical:vertical()}" :data-style="theme.style??0" @mousedown="startDockDrag">
-      <button class="dock-launcher" aria-label="Open launcher" title="Open launcher" @click="openLauncher" v-html="logo"/>
+      <button class="dock-launcher" aria-label="打开或关闭开始" title="打开或关闭开始窗口" @click="openLauncher" v-html="logo"/>
        <em aria-hidden="true"/>
       <div class="dock-pinned" @wheel="e=>{if(!vertical()){e.preventDefault();(e.currentTarget as HTMLElement).scrollLeft+=e.deltaY}}">
         <div v-for="item in items" :key="item.key" class="dock-entry">
@@ -273,6 +351,15 @@ watch(expanded,()=>void nextTick(()=>resizeNativeDock(0)))
 .dock-stage.popupRight{justify-content:flex-start}
 .dock-stage.popupLeft{justify-content:flex-end}
 .dock-stage .dock-frame{position:relative;flex:none}
+/* The shell is sized by its apps. `flex:none` keeps a transiently small native
+   window from squeezing the pill until the native resize catches up. */
+.dock-shell{flex:none;max-width:var(--dock-max-width,none)}
+/* A Dock with more apps than the screen can hold scrolls inside the pill
+   instead of growing past the work area and getting clipped. The negative
+   margins keep the layout identical for the common case. */
+.dock-pinned{padding:10px 2px;margin:-10px -2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.dock-pinned::-webkit-scrollbar{display:none}
+.dock-shell.vertical .dock-pinned{overflow:visible;padding:0;margin:0}
 /* Running state sits below the icon instead of covering the artwork. */
 .dock-shell .dock-item.running:after{content:'';position:absolute;left:50%;bottom:-7px;width:4px;height:4px;border-radius:999px;background:color-mix(in srgb,var(--accent) 28%,#fff);opacity:.78;box-shadow:0 0 7px color-mix(in srgb,var(--accent) 32%,transparent);transform:translateX(-50%);transition:width .16s ease,background .16s ease,opacity .16s ease,box-shadow .16s ease}
 .dock-shell .dock-item.foreground:after{width:14px;height:4px;border-radius:999px;background:var(--accent);opacity:1;box-shadow:0 0 9px color-mix(in srgb,var(--accent) 58%,transparent)}

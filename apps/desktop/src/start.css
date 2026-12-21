@@ -1,34 +1,9 @@
 /* Start uses its own surfaces so very transparent widget themes remain legible. */
-dialog.start-panel {
-  --start-accent:color-mix(in srgb,var(--accent) 76%,white);
-  --start-soft:color-mix(in srgb,var(--accent) 14%,transparent);
-  --start-muted:#b3b7cc;
-  --start-rule:#ffffff17;
-  --start-hover:#ffffff0e;
-  --start-pop:#292c44;
-  --start-pad:26px;
-  width:min(728px,95vw);
-  border:1px solid #ffffff2b;
-  border-radius:24px;
-  padding:0;
-  background:radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--accent) 13%,transparent),transparent 55%),linear-gradient(140deg,#20233afa,#15182bee);
-  color:#f7f7ff;
-  box-shadow:inset 0 1px #ffffff0d,0 30px 90px #04051c75;
-  overflow:hidden;
-  user-select:none;
-}
-.start-panel[open] {display:flex;flex-direction:column}
-.start-panel::backdrop {background:#080a214d}
-[data-style='2'] dialog.start-panel {
-  --start-accent:#59489e;--start-soft:#7359c61a;--start-muted:#575e78;
-  --start-rule:#1c21551a;--start-hover:#171b4c0a;--start-pop:#fff;
-  color:#1f2641;background:linear-gradient(140deg,#f5f2fffa,#fcfcfff5);border-color:#ffffff8c;
-}
-[data-style='2'] .start-panel svg {filter:none}
-.start-panel button {transition:background .15s,color .15s,opacity .15s;min-width:0}
-.start-panel button:active,.start-panel button:hover .app {transform:none}
-.start-panel button:hover {background:var(--start-hover)}
-.start-panel button:focus-visible {outline:2px solid var(--start-accent);outline-offset:-2px}
+[data-style='2'] .start-shell svg {filter:none}
+.start-shell button {transition:background .15s,color .15s,opacity .15s;min-width:0}
+.start-shell button:active,.start-shell button:hover .app {transform:none}
+.start-shell button:hover {background:var(--start-hover)}
+.start-shell button:focus-visible {outline:2px solid var(--start-accent);outline-offset:-2px}
 .start-shell {position:relative;display:flex;flex-direction:column;height:min(600px,calc(90vh - 72px));min-height:0}
 .start-top,.start-nav,.start-search,.start-heading {display:flex;align-items:center;flex:none}
 .start-top {padding:22px var(--start-pad) 12px;gap:20px}
@@ -65,14 +40,14 @@ dialog.start-panel {
 .start-row:is(:hover,:focus-within) {background:var(--start-hover)}
 .start-row.highlighted {background:var(--start-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--start-accent) 35%,transparent)}
 .start-row .start-result {flex:1;justify-content:start;gap:13px;font-size:14px;text-align:left;padding:9px 10px;min-height:50px}
-.start-panel .start-result:hover {background:none}
+.start-shell .start-result:hover {background:none}
 .start-result .app {flex:none;width:30px;height:30px}
 .start-result .app>svg {width:74%;height:74%}
 .start-result .app img {-webkit-user-drag:none}
 .start-name,.start-actions span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .start-more {width:30px;height:30px;padding:0;flex:none;margin-right:6px;opacity:0;color:var(--start-muted)}
 .start-row:is(:hover,:focus-within,.highlighted) .start-more {opacity:1}
-.start-panel .start-more:hover {background:var(--start-soft);color:var(--start-accent)}
+.start-shell .start-more:hover {background:var(--start-soft);color:var(--start-accent)}
 .start-shelf .start-grid {grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
 .start-shelf .start-result {flex-direction:column;text-align:center;gap:9px;padding:12px 4px 10px;font-size:12px}
 .start-shelf .start-name {width:100%;line-height:18px}
@@ -88,21 +63,19 @@ dialog.start-panel {
 .start-flyout.alphabet {top:124px;right:var(--start-pad);width:min(314px,92%);max-height:calc(100% - 134px);display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px;padding:12px}
 .alphabet button {color:var(--start-accent);font-size:14px;font-weight:600}
 .alphabet button:disabled {opacity:.3}
-.start-panel .flipped {transform:rotate(180deg)}
+.start-shell .flipped {transform:rotate(180deg)}
 .start-empty {display:flex;min-height:100%;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;font-size:13px;color:var(--start-muted);padding:18px 0}
 .start-empty>svg {width:38px;height:38px;stroke-width:1.5;color:var(--start-accent)}
 .start-empty b {font-size:16px;color:var(--ink)}
 .start-empty button {color:var(--start-accent);background:var(--start-soft);margin-top:6px;padding:10px 16px}
-.start-panel>.launch-tools {flex:none;border-top:1px solid var(--start-rule);padding:13px var(--start-pad);margin:0;background:var(--start-hover)}
-.start-panel>.launch-tools button {font-weight:500;padding:11px 2px;gap:9px}
-.start-panel>.launch-tools button+button {position:relative}
-.start-panel>.launch-tools button+button::before {content:'';position:absolute;left:-2px;height:15px;width:1px;background:var(--start-rule)}
-.start-panel>.launch-tools svg {color:var(--start-accent);width:17px;height:17px}
-.start-panel>p,.start-panel>#dialog-title {margin:16px var(--start-pad)}
-.start-panel>p[role=alert] {overflow:auto;max-height:12vh;flex:none}
+.start-shell>.launch-tools {flex:none;border-top:1px solid var(--start-rule);padding:13px var(--start-pad);margin:0;background:var(--start-hover)}
+.start-shell>.launch-tools button {font-weight:500;padding:11px 2px;gap:9px}
+.start-shell>.launch-tools button+button {position:relative}
+.start-shell>.launch-tools button+button::before {content:'';position:absolute;left:-2px;height:15px;width:1px;background:var(--start-rule)}
+.start-shell>.launch-tools svg {color:var(--start-accent);width:17px;height:17px}
 @media(hover:none){.start-more{opacity:1}}
 @media(max-width:660px){
-  dialog.start-panel{--start-pad:16px}
+  .native-panel dialog.app-shell{--start-pad:16px}
   .start-nav button{padding:8px 10px}
   .system-search span{display:none}
   .start-shelf .start-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -110,12 +83,12 @@ dialog.start-panel {
   .start-top{gap:12px}
 }
 @media(max-width:490px){
-  .start-panel .launch-tools button{flex-direction:column;gap:5px;font-size:12px}
+  .start-shell .launch-tools button{flex-direction:column;gap:5px;font-size:12px}
   .start-nav{gap:1px}.start-nav button,.start-nav .start-index-toggle{padding:7px 6px;font-size:12px}
   .start-brand,.start-count,.start-index-toggle svg{display:none}
   .start-top h2{font-size:16px}.start-search{padding-inline:9px;gap:6px}.start-search input{font-size:12px}
 }
 @media(max-height:590px){
-  .start-top{padding-block:12px 8px}.start-nav{padding-bottom:8px}.start-panel>.launch-tools{padding-block:6px}
+  .start-top{padding-block:12px 8px}.start-nav{padding-bottom:8px}.start-shell>.launch-tools{padding-block:6px}
   .start-flyout.alphabet{top:106px;max-height:calc(100% - 116px)}
 }

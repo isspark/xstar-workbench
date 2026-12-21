@@ -262,7 +262,7 @@ fn set_dock_position(host:State<'_,Host>,edge:u8,offset:f64,x:Option<i32>,y:Opti
 #[tauri::command]
 fn sync_desktop_dock(app:tauri::AppHandle)->R<bool>{bar::sync_desktop_dock(&app)}
 #[tauri::command]
-fn resize_desktop_dock(app:tauri::AppHandle,width:u32,height:u32,place:Option<bool>)->R<bool>{bar::resize_desktop_dock(&app,width,height,place.unwrap_or(false))}
+fn resize_desktop_dock(app:tauri::AppHandle,width:u32,height:u32,place:Option<bool>,scale:Option<f64>)->R<bool>{bar::resize_desktop_dock(&app,width,height,place.unwrap_or(false),scale)}
 #[tauri::command]
 fn move_desktop_dock(app:tauri::AppHandle,x:i32,y:i32)->R<bool>{bar::move_desktop_dock(&app,x,y)}
 fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{let _=desktop::restore(app,false);})).plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent,None)).setup(|app|{

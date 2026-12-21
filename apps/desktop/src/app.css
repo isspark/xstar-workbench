@@ -80,13 +80,55 @@ body.native-panel{background:transparent;overflow:hidden}
 .native-panel:not(.editing) #stage{display:none}
 .native-panel.editing{background:#101119}
 .native-panel #bar,.native-panel #previewHead{cursor:move;user-select:none}
-.native-panel dialog[open][aria-labelledby=dialog-title]{display:flex;flex-direction:column;inset:0;width:100vw;max-width:none;height:100vh;max-height:none;margin:0;padding:0;border-radius:19px;box-shadow:none;user-select:none}
-.native-panel dialog[aria-labelledby=dialog-title]::backdrop{background:transparent}
-
+.native-panel dialog.app-shell{
+  --start-accent:color-mix(in srgb,var(--accent) 76%,white);
+  --start-soft:color-mix(in srgb,var(--accent) 14%,transparent);
+  --start-muted:#b3b7cc;--start-rule:#ffffff17;--start-hover:#ffffff0e;--start-pop:#292c44;--start-pad:24px;
+  --org-muted:color-mix(in srgb,currentColor 66%,transparent);
+  --org-line:color-mix(in srgb,currentColor 11%,transparent);
+  --org-accent:color-mix(in srgb,var(--accent) 80%,white);
+  --org-tint:color-mix(in srgb,var(--accent) 15%,transparent);
+  --org-menu:#26283e;
+  inset:0;width:100vw;max-width:none;height:100vh;max-height:none;margin:0;padding:0;
+  border:1px solid #ffffff2b;border-radius:19px;box-shadow:none;overflow:hidden;user-select:none;
+  color:#f7f7ff;background:radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--accent) 13%,transparent),transparent 55%),linear-gradient(140deg,#20233afa,#15182bee);
+}
+.native-panel dialog.app-shell[open]{display:flex;flex-direction:column}
+.native-panel dialog.app-shell::backdrop{background:transparent}
+.native-panel[data-style='2'] dialog.app-shell{
+  --start-accent:#59489e;--start-soft:#7359c61a;--start-muted:#575e78;--start-rule:#1c21551a;--start-hover:#171b4c0a;--start-pop:#fff;
+  --org-menu:#fff;--org-accent:#534691;--org-tint:#7560d21c;
+  color:#1f2641;background:linear-gradient(140deg,#f5f2fffa,#fcfcfff5);border-color:#ffffff8c;
+}
+.native-panel .shell-nav{display:flex;align-items:center;gap:10px;flex:none;min-height:56px;padding:0 12px 0 18px;border-bottom:1px solid var(--start-rule);background:color-mix(in srgb,currentColor 4%,transparent);cursor:move;user-select:none}
+.native-panel .shell-brand{display:flex;align-items:center;gap:9px;flex:none;min-width:0}
+.native-panel .shell-logo{display:grid;place-items:center}
+.native-panel .shell-logo .logo{width:24px;height:24px;color:var(--start-accent)}
+.native-panel .shell-brand b{font-size:15px;letter-spacing:.02em;white-space:nowrap}
+.native-panel .shell-tabs{display:flex;align-items:center;gap:4px;min-width:0;margin-left:10px;overflow:auto;scrollbar-width:none}
+.native-panel .shell-tabs::-webkit-scrollbar{display:none}
+.native-panel .shell-tab{display:flex;align-items:center;gap:7px;padding:8px 13px;border-radius:10px;font-size:13px;color:var(--start-muted);white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
+.native-panel .shell-tab svg{width:16px;height:16px}
+.native-panel .shell-tab:hover{background:var(--start-hover);color:inherit}
+.native-panel .shell-tab.active{background:var(--start-soft);color:var(--start-accent);font-weight:600}
+.native-panel .shell-tab:focus-visible,.native-panel .shell-back:focus-visible,.native-panel .shell-close:focus-visible{outline:2px solid var(--start-accent);outline-offset:-2px}
+.native-panel .shell-back{margin-left:2px;padding:7px;border-radius:9px;color:var(--start-muted);cursor:pointer}
+.native-panel .shell-back:hover{background:var(--start-hover);color:var(--start-accent)}
+.native-panel .shell-close{margin-left:auto;flex:none;padding:8px;border-radius:9px;color:var(--start-muted);cursor:pointer}
+.native-panel .shell-close:hover{background:var(--start-hover);color:inherit}
+.native-panel .shell-body{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:hidden}
+.native-panel .shell-subhead{display:flex;align-items:center;gap:9px;flex:none;padding:14px 22px;border-bottom:1px solid var(--org-line,var(--start-rule));font-size:15px}
+.native-panel .shell-subhead>svg{width:19px;height:19px;color:var(--org-accent,var(--start-accent))}
+.native-panel .shell-subhead .page-back{padding:6px;border-radius:9px;color:var(--start-muted)}
+.native-panel .shell-subhead .page-back:hover{background:var(--start-hover);color:var(--start-accent)}
+.native-panel .shell-subhead small{margin-left:auto;color:var(--start-muted);font-size:11px;opacity:1}
+.native-panel .shell-body>p.shell-note{margin:16px var(--start-pad);color:var(--start-muted)}
+.native-panel .shell-error{margin:0 18px 12px;color:inherit}
+.native-panel .shell-studio-slot{position:absolute;inset:0;min-height:0;min-width:0}
 .native-panel .organizer,.native-panel .start-shell{height:auto;max-height:none;min-height:0;flex:1}
-.native-panel #dialog-title,.native-panel .start-top{cursor:move;flex:none}
+.native-panel .start-top{cursor:move;flex:none}
 .native-panel .start-search{cursor:text}
-.native-panel .panel-content{padding:20px 26px;overflow:auto;scrollbar-width:thin}
+.native-panel .panel-content{flex:1;min-height:0;padding:20px 26px;overflow:auto;scrollbar-width:thin}
 .native-panel .panel-content .metric{height:clamp(60px,17vh,140px)}
 .native-panel .panel-content .chart{height:80%}
 .resize-edge{position:fixed;z-index:100;display:block}
@@ -99,4 +141,4 @@ body.native-panel{background:transparent;overflow:hidden}
 .resize-edge[data-edge=NorthWest]{left:0;top:0}.resize-edge[data-edge=NorthEast]{right:0;top:0}
 .resize-edge[data-edge=SouthWest]{left:0;bottom:0}.resize-edge[data-edge=SouthEast]{right:0;bottom:0}
 .resize-edge[data-edge=SouthEast]::before{content:'';position:absolute;inset:0 6px 6px 0;background:repeating-linear-gradient(135deg,transparent 0 3px,currentColor 3px 4px);clip-path:polygon(100% 0,100% 100%,0 100%);opacity:.5}
-@media(max-height:490px){.native-panel .org-head,.native-panel .org-bottom{min-height:44px}.native-panel .org-source,.native-panel .launch-search{margin-bottom:5px}.native-panel .group-panel #dialog-title{padding-block:6px}.native-panel .org-form{gap:10px}.native-panel .org-symbol{display:none}}
+@media(max-height:490px){.native-panel .shell-nav{min-height:46px}.native-panel .org-head,.native-panel .org-bottom{min-height:44px}.native-panel .org-source,.native-panel .launch-search{margin-bottom:5px}.native-panel .org-form{gap:10px}.native-panel .org-symbol{display:none}}

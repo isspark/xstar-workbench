@@ -69,7 +69,7 @@ fn hide_panel(app: &AppHandle) {
 // The desktop always stays underneath ordinary windows. Only explicit page
 // requests activate this independent, non-topmost Windows window.
 #[tauri::command]
-pub fn present_panel(window: WebviewWindow, bounds: Option<[i32; 4]>) -> R {
+pub fn present_panel(window: WebviewWindow, bounds: Option<[i32; 4]>, scale: Option<f64>) -> R {
     if window.label() != "panel" {
         return Err("无效窗口".into());
     }
@@ -82,7 +82,8 @@ pub fn present_panel(window: WebviewWindow, bounds: Option<[i32; 4]>) -> R {
         }
         if let Some(monitor) = window.primary_monitor().map_err(|e|e.to_string())? {
             let work = monitor.work_area();
-            let [x,y,w,h] = fit_bounds(bounds, monitor.scale_factor(), [work.position.x,work.position.y,work.size.width as i32,work.size.height as i32]);
+            let factor = crate::bar::css_scale(&window, scale);
+            let [x,y,w,h] = fit_bounds(bounds, factor, [work.position.x,work.position.y,work.size.width as i32,work.size.height as i32]);
             window.set_size(tauri::PhysicalSize::new(w as u32,h as u32)).map_err(|e|e.to_string())?;
             window.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
         }
@@ -91,18 +92,51 @@ pub fn present_panel(window: WebviewWindow, bounds: Option<[i32; 4]>) -> R {
     activate(&window)
 }
 
+// Page frames are authored in CSS pixels for a 1600x900 design space. A larger
+// desktop (a 4K panel, or a HiDPI laptop with a wide logical work area) opens
+// proportionally larger windows, so the same page does not feel like a phone
+// window on a big screen. Smaller screens keep the authored size because the
+// layout is already the lightest one that still fits, and the frame never grows
+// past the work area minus a breathing margin.
+const PAGE_DESIGN:[f64;2] = [1600.,900.];
+const PAGE_MARGIN:f64 = 24.;
+const PAGE_GROWTH_LIMIT:f64 = 1.75;
+
+fn page_scale(work_w:i32,work_h:i32,scale:f64)->f64 {
+    let css_w = work_w.max(1) as f64 / scale;
+    let css_h = work_h.max(1) as f64 / scale;
+    (css_w / PAGE_DESIGN[0]).min(css_h / PAGE_DESIGN[1]).clamp(1.,PAGE_GROWTH_LIMIT)
+}
+
 fn fit_bounds([x,y,w,h]:[i32;4], scale:f64, [left,top,width,height]:[i32;4])->[i32;4] {
-    let px = |n:i32| (n as f64 * scale).round() as i32;
-    let w = px(w.max(490)).min(width);
-    let h = px(h.max(390)).min(height);
-    let pos = |n,start,remaining| if n == i32::MIN {start+remaining/2} else {px(n).clamp(start,start+remaining)};
+    let px = |n:f64| (n * scale).round() as i32;
+    let grow = page_scale(width,height,scale);
+    let margin = px(PAGE_MARGIN);
+    let limit = |axis:i32,minimum:i32| (axis - margin * 2).max(minimum).min(axis);
+    let w = px(w as f64 * grow).max(px(490.)).min(limit(width,px(490.)));
+    let h = px(h as f64 * grow).max(px(390.)).min(limit(height,px(390.)));
+    let pos = |n:i32,start:i32,remaining:i32| if n == i32::MIN {start+remaining/2} else {px(n as f64).clamp(start,start+remaining)};
     [pos(x,left,width-w),pos(y,top,height-h),w,h]
 }
 
 #[test]
 fn restored_pages_fit_work_area() {
     assert_eq!(fit_bounds([i32::MIN,i32::MIN,600,400],1.5,[30,10,1200,900]),[180,160,900,600]);
-    assert_eq!(fit_bounds([4000,-200,900,1200],1.,[0,40,1280,720]),[380,40,900,720]);
+    assert_eq!(fit_bounds([4000,-200,900,1200],1.,[0,40,1280,720]),[380,40,900,672]);
+}
+
+#[test]
+fn pages_grow_with_the_desktop_but_keep_a_margin() {
+    // A 2880x1800 work area at 150% is a 1920x1200 CSS desktop: 1.2x growth.
+    let [x,y,w,h] = fit_bounds([i32::MIN,i32::MIN,856,700],1.5,[0,0,2880,1800]);
+    assert_eq!((w,h),(1541,1260));
+    assert_eq!((x,y),(669,270));
+    // 4K at 100% stops at the growth limit and still leaves the margin free.
+    let [_,_,w,h] = fit_bounds([i32::MIN,i32::MIN,856,700],1.,[0,0,3840,2160]);
+    assert_eq!((w,h),(1498,1225));
+    // A short work area clamps the frame instead of overflowing it.
+    let [_,y,_,h] = fit_bounds([i32::MIN,i32::MIN,816,642],1.,[0,0,1280,600]);
+    assert_eq!((y,h),(24,552));
 }
 
 fn activate(window: &WebviewWindow) -> R {
