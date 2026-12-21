@@ -4,15 +4,15 @@ import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {currentMonitor,getCurrentWindow,primaryMonitor} from '@tauri-apps/api/window'
 import {PhysicalPosition} from '@tauri-apps/api/dpi'
-import {Bell,ChevronRight,ChevronUp,Settings,SlidersHorizontal} from 'lucide-vue-next'
+import {Bell,ChevronRight,ChevronUp,Pin,Settings,SlidersHorizontal} from 'lucide-vue-next'
 import ProgramIcon from './ProgramIcon.vue'
 import {dockLabel,dockMenu,useDockTasks,type DockItem} from './dockTasks'
 import {launchProgram,loadIcons,refreshPortable,refreshPrograms,resolvePin} from './programs'
 import {useThumbnails} from './dockTasks'
 
 type Theme={color?:string;opacity?:number;blur?:number;radius?:number;border?:number;shadow?:number;style?:number;size?:number;icons?:number;iconRadius?:number;iconInnerSize?:number;iconInnerRadius?:number;iconArtRadius?:number;iconBg?:number;iconBgColor?:string;iconSize?:number;dock?:number;dockDirection?:number;dockSize?:number;dockOpacity?:number;dockGap?:number;dockRadius?:number;dockInset?:number;dockOffset?:number}
-type Config={pins:string[];cards:unknown[]|null;theme:Theme}
-const pins=ref<string[]>([]),theme=ref<Theme>({}),error=ref(''),dragging=ref(''),expanded=ref(''),trayOpen=ref(false)
+type Config={pins:string[];cards:unknown[]|null;theme:Theme;dock_always_on_top?:boolean}
+const pins=ref<string[]>([]),theme=ref<Theme>({}),error=ref(''),dragging=ref(''),expanded=ref(''),trayOpen=ref(false),dockTop=ref(false)
 const limit=ref(0)
 const reorderGhost=ref<{item:DockItem;x:number;y:number}|undefined>()
 const stops:UnlistenFn[]=[]
@@ -21,6 +21,7 @@ const {items,icons,toggle,activate}=useDockTasks(()=>true,()=>pins.value,e=>erro
 const native=getCurrentWindow()
 const shared=globalThis as typeof globalThis & {logo?:string;logoVariants?:Record<string,string>}
 const logo=shared.logo||shared.logoVariants?.dawn||''
+const channel=new BroadcastChannel('xstar-pages')
 let suppressClick=false
 let resizeTimer=0,lastMeasured='',placeDock=true,forcePlace=false,lastResizeAt=0,sizeKey=''
 let healTimer=0,retryTimer=0,retries=0,frameObserver:ResizeObserver|undefined
@@ -145,6 +146,7 @@ async function load(sync=false){
     const cfg=await invoke<Config>('get_config')
     pins.value=Array.isArray(cfg.pins)?cfg.pins:[]
     theme.value=cfg.theme||{}
+    dockTop.value=!!cfg.dock_always_on_top
     // Resolve the screen limit before the first measurement so an oversized
     // Dock is already clamped to the work area.
     await measureLimit()
@@ -171,6 +173,14 @@ function click(item:DockItem){
 }
 function menu(item?:DockItem){clear();void dockMenu(item).catch(e=>error.value=String(e))}
 function openLauncher(){if(!suppressClick)void invoke('bar_action',{action:'start'}).catch(e=>error.value=String(e))}
+async function toggleDockTop(){
+  const next=!dockTop.value
+  try{
+    await invoke('set_dock_always_on_top',{enabled:next})
+    dockTop.value=next
+    channel.postMessage({dockTop:next})
+  }catch(e){error.value=String(e)}
+}
 async function openTray(){
   try{
     const shell=document.querySelector<HTMLElement>('.dock-shell')
@@ -309,7 +319,12 @@ onMounted(async()=>{
     void nextTick(()=>resizeNativeDock(0))
   }))
   stops.push(await listen('desktop-dock-blur',()=>{expanded.value=''}))
-  const channel=new BroadcastChannel('xstar-pages');channel.onmessage=e=>{if(e.data?.themeChanged)void load(true);if(e.data?.themePreview){theme.value=e.data.themePreview;void nextTick(resizeNativeDock)}};channel.postMessage({desktopDockReady:true});stops.push(()=>channel.close())
+  channel.onmessage=e=>{
+    if(e.data?.themeChanged)void load(true)
+    if(e.data?.themePreview){theme.value=e.data.themePreview;void nextTick(resizeNativeDock)}
+    if(e.data?.dockTop!==undefined)dockTop.value=!!e.data.dockTop
+  }
+  channel.postMessage({desktopDockReady:true});stops.push(()=>channel.close())
   await load(false)
   // The frame is the single source of truth for the native window size. Watch
   // it directly so icons that finish loading, a new app appearing, or a popup
@@ -349,6 +364,7 @@ watch(expanded,()=>void nextTick(()=>resizeNativeDock(0)))
         </div>
       </div>
        <em aria-hidden="true"/>
+       <div class="dock-pin-slot"><button type="button" class="dock-pin" :class="{active:dockTop}" :aria-pressed="dockTop" :aria-label="dockTop?'取消 Dock 置顶显示':'Dock 置顶显示'" :title="dockTop?'取消 Dock 置顶显示':'Dock 置顶显示'" @pointerdown.stop @click.stop="toggleDockTop"><Pin/></button></div>
        <div class="dock-system"><button title="System tray" aria-label="Open system tray" @click="openTray"><ChevronUp/></button></div>
       <output v-if="error" role="alert">{{error}}</output>
     </div>
@@ -418,5 +434,13 @@ watch(expanded,()=>void nextTick(()=>resizeNativeDock(0)))
 .window-badge{flex:none;padding:1px 5px;border-radius:5px;background:#ffffff0d;color:#9ea4c0;font-size:9.5px;line-height:1.4}
 .window-open-glyph{flex:none;width:14px;height:14px;color:#7f86a6;opacity:0;transform:translateX(-3px);transition:opacity .14s,transform .14s,color .14s}
 .dock-window-popup button:hover .window-open-glyph,.dock-window-popup button.active .window-open-glyph{opacity:1;transform:none;color:var(--accent,#b9a8ff)}
+/* Small pin toggle at the Dock's top-left corner; hidden until the pointer reaches it. */
+.dock-shell{position:relative}
+.dock-pin-slot{position:absolute;top:3px;left:3px;z-index:5;display:flex;align-items:center;justify-content:center;width:18px;height:18px}
+.dock-shell .dock-pin{display:grid;place-items:center;width:18px;height:18px;padding:0;border:0;border-radius:6px;background:transparent;color:#fff;opacity:0;transform:scale(.85);cursor:pointer;transition:opacity .16s ease,transform .16s ease,background .16s ease,color .16s ease}
+.dock-shell .dock-pin:hover,.dock-shell .dock-pin:focus-visible{opacity:1;transform:none;background:#ffffff1c}
+.dock-shell .dock-pin.active{color:var(--accent)}
+.dock-shell .dock-pin.active svg{fill:currentColor}
+.dock-shell .dock-pin svg{width:12px;height:12px}
  </style>
 

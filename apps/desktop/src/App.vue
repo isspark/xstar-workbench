@@ -59,18 +59,21 @@ type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,st
 const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
-type MainTab='launcher'|'studio'|'group'|'plugins'|'settings'
-const navTabs=[
-  {id:'launcher' as MainTab,label:'开始',icon:Layers},
-  {id:'studio' as MainTab,label:'外观',icon:Palette},
-  {id:'group' as MainTab,label:'管理分组',icon:Folder},
-  {id:'plugins' as MainTab,label:'插件中心',icon:Blocks},
-  {id:'settings' as MainTab,label:'设置',icon:Settings},
+type MainTab='launcher'|'studio'|'group'|'todo'|'plugins'|'settings'
+const baseTabs=[
+  {id:'launcher' as const,label:'开始',icon:Layers},
+  {id:'studio' as const,label:'外观',icon:Palette},
+  {id:'group' as const,label:'管理分组',icon:Folder},
+  {id:'plugins' as const,label:'插件中心',icon:Blocks},
+  {id:'settings' as const,label:'设置',icon:Settings},
 ]
-const activeTab=computed<MainTab|''>(()=>navTabs.some(tab=>tab.id===page.value)?page.value as MainTab:'')
-const nestedPage=computed(()=>['metrics','ai','windows'].includes(page.value))
 const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), quiet=ref(false)
 const active=(id:string)=>plugins.value.some(p=>p.id===id&&p.enabled)&&!hidden.value.includes(id)
+const navTabs=computed(()=>active('todo')
+  ?[...baseTabs.slice(0,3),{id:'todo' as const,label:'待办管理',icon:ListTodo},...baseTabs.slice(3)]
+  :[...baseTabs])
+const activeTab=computed<MainTab|''>(()=>navTabs.value.some(tab=>tab.id===page.value)?page.value as MainTab:'')
+const nestedPage=computed(()=>['metrics','ai','windows'].includes(page.value))
 const cards=ref<Card[]>([]),pins=ref<string[]>([]),group=ref('')
 watch(cards,()=>{if(active('apps'))void loadIcons(cards.value.flatMap(c=>c.apps))})
 const modal=ref<HTMLDialogElement>(), page=ref<Page>('launcher'), error=ref(''), busy=ref(false)
@@ -365,6 +368,7 @@ async function receive({data}:MessageEvent){
       updateStudioTheme(data.themePreview,false)
     }
     if(data.refresh){await refresh();if(!isPanel)theme()}
+    if(data.dockTop!==undefined)dockAlwaysOnTop.value=!!data.dockTop
     if(isPanel){
       if(data.state&&!editing.value){
         mode.value=data.state.mode;quiet.value=data.state.quiet;barEnabled.value=data.state.bar
@@ -432,6 +436,13 @@ onMounted(async()=>{
         if(editing.value){studioClose=true;studioNext=undefined;leave(false)}
         else modal.value?.close()
       }))
+      // The panel is hidden on startup and may be shown before the desktop
+      // broadcasts a page request. Load plugins/config here so navigation and
+      // the plugin center never render from an empty initial state.
+      try{
+        const cfg=await refresh()
+        safeMode.value=cfg.safe_mode
+      }catch(e){report(e)}
       channel.postMessage({ready:true})
       return
     }
@@ -668,7 +679,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         <TodoPage v-else-if="panelOpen&&page==='todo'&&active('todo')"/>
         <p v-else-if="page==='todo'" class="shell-note">待办插件未启用，请前往插件中心启用。</p>
         <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
-            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
+            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>
         <p v-if="error" class="shell-error" role="alert">{{error}}</p>
       </div>

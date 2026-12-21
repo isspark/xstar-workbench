@@ -134,6 +134,31 @@ export const startOfMonth = (date: Date) => new Date(date.getFullYear(), date.ge
 const clampNumber = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max))
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
+/* Old versions bundled sample projects/tasks. Strip only those known records so
+ * upgraded profiles start clean without touching user-created data. */
+const LEGACY_SAMPLE_PROJECTS = new Set(['p-xstar', 'p-life'])
+const LEGACY_SAMPLE_TASKS = new Set(Array.from({length: 19}, (_, i) => `t-${i + 1}`))
+function stripLegacySampleData(raw: Record<string, unknown>): {value: Record<string, unknown>; changed: boolean} {
+  if (!Array.isArray(raw.projects) || !Array.isArray(raw.todos)) return {value: raw, changed: false}
+  const hasProject = raw.projects.some(p => isRecord(p) && LEGACY_SAMPLE_PROJECTS.has(String(p.id || '')))
+  const hasTask = raw.todos.some(t => isRecord(t) && LEGACY_SAMPLE_TASKS.has(String(t.id || '')))
+  if (!hasProject && !hasTask) return {value: raw, changed: false}
+  const todos = raw.todos.filter(t => !(isRecord(t) && LEGACY_SAMPLE_TASKS.has(String(t.id || ''))))
+  const referenced = new Set(todos.map(t => isRecord(t) ? String(t.projectId || '') : ''))
+  const projects = raw.projects.filter(p => {
+    if (!isRecord(p)) return true
+    const id = String(p.id || '')
+    return !(LEGACY_SAMPLE_PROJECTS.has(id) && !referenced.has(id))
+  })
+  const remainingIds = new Set(projects.map(p => isRecord(p) ? String(p.id || '') : ''))
+  const removedIds = new Set([...LEGACY_SAMPLE_PROJECTS].filter(id => !remainingIds.has(id)))
+  const widgets = Array.isArray(raw.widgets) ? raw.widgets.map(w => {
+    if (!isRecord(w) || !removedIds.has(String(w.projectId || ''))) return w
+    return {...w, projectId: w.type === 'board' ? 'inbox' : 'all'}
+  }) : raw.widgets
+  return {value: {...raw, projects, todos, widgets}, changed: true}
+}
+
 /* ============================================================
  * 示例数据（每个项目拥有独立状态）
  * ============================================================ */
@@ -150,79 +175,9 @@ const defaultInbox = (): TodoProject => ({
   statuses: defaultStatuses(),
 })
 
-export function seedTodoData(): TodoData {
-  const inboxStatuses: TodoStatus[] = [
-    {id: 's-inbox-todo', name: '待办', color: '#60a5fa', isDone: false},
-    {id: 's-inbox-doing', name: '进行中', color: '#f59e0b', isDone: false},
-    {id: 's-inbox-done', name: '已完成', color: '#34d399', isDone: true},
-  ]
-  const xstarStatuses: TodoStatus[] = [
-    {id: 's-x-backlog', name: '需求池', color: '#818cf8', isDone: false},
-    {id: 's-x-dev', name: '开发中', color: '#f59e0b', isDone: false},
-    {id: 's-x-review', name: '待验收', color: '#f472b6', isDone: false},
-    {id: 's-x-done', name: '已完成', color: '#34d399', isDone: true},
-  ]
-  const lifeStatuses: TodoStatus[] = [
-    {id: 's-l-plan', name: '计划中', color: '#38bdf8', isDone: false},
-    {id: 's-l-doing', name: '进行中', color: '#facc15', isDone: false},
-    {id: 's-l-wait', name: '等待中', color: '#a78bfa', isDone: false},
-    {id: 's-l-done', name: '已完成', color: '#4ade80', isDone: true},
-  ]
-  const projects: TodoProject[] = [
-    {id: 'inbox', name: '收件箱', color: '#38bdf8', statuses: inboxStatuses},
-    {id: 'p-xstar', name: 'XStar Desktop', color: '#818cf8', statuses: xstarStatuses},
-    {id: 'p-life', name: '个人生活', color: '#f472b6', statuses: lifeStatuses},
-  ]
-  const raw: Array<{
-    id: string; title: string; notes: string; projectId: string; statusId: string
-    dueOffset: number | null; priority: TodoPriority; previousStatusId?: string
-  }> = [
-    {id: 't-1', title: '整理本周会议记录', notes: '补充待办插件评审结论与后续分工', projectId: 'inbox', statusId: 's-inbox-todo', dueOffset: 0, priority: 'medium'},
-    {id: 't-2', title: '更新 XStar 插件说明', notes: '在插件中心补充待办事项的权限说明', projectId: 'inbox', statusId: 's-inbox-todo', dueOffset: 3, priority: 'low'},
-    {id: 't-3', title: '研究日历周视图', notes: '', projectId: 'inbox', statusId: 's-inbox-todo', dueOffset: null, priority: 'low'},
-    {id: 't-4', title: '回复设计评审邮件', notes: '确认泳道图配色与卡片圆角', projectId: 'inbox', statusId: 's-inbox-doing', dueOffset: -1, priority: 'high'},
-    {id: 't-5', title: '整理桌面快捷方式', notes: '', projectId: 'inbox', statusId: 's-inbox-done', dueOffset: -4, priority: 'low', previousStatusId: 's-inbox-todo'},
-    {id: 't-6', title: '列表视图与快速添加', notes: '保留传统待办清单，支持按项目筛选', projectId: 'p-xstar', statusId: 's-x-backlog', dueOffset: 7, priority: 'medium'},
-    {id: 't-7', title: '日历视图与拖动改期', notes: '拖到其他日期即可修改截止日期', projectId: 'p-xstar', statusId: 's-x-backlog', dueOffset: 10, priority: 'low'},
-    {id: 't-8', title: '补充导入导出说明文档', notes: '', projectId: 'p-xstar', statusId: 's-x-backlog', dueOffset: 5, priority: 'low'},
-    {id: 't-9', title: '实现项目独立状态配置', notes: '每个项目可自定义状态名称、颜色与顺序', projectId: 'p-xstar', statusId: 's-x-dev', dueOffset: 2, priority: 'high'},
-    {id: 't-10', title: '泳道图拖拽交互', notes: '支持跨状态、跨项目拖动与同列排序', projectId: 'p-xstar', statusId: 's-x-dev', dueOffset: 4, priority: 'medium'},
-    {id: 't-11', title: '待办插件：数据模型与持久化设计', notes: 'SQLite 事务保存任务、项目与状态', projectId: 'p-xstar', statusId: 's-x-review', dueOffset: 0, priority: 'high'},
-    {id: 't-12', title: '导入导出 JSON 校验与备份', notes: '替换 / 追加两种导入方式', projectId: 'p-xstar', statusId: 's-x-review', dueOffset: 1, priority: 'high'},
-    {id: 't-13', title: '完成插件中心启停联动', notes: '停用保留数据，卸载时清除', projectId: 'p-xstar', statusId: 's-x-done', dueOffset: -2, priority: 'medium', previousStatusId: 's-x-dev'},
-    {id: 't-14', title: '周末整理书架', notes: '', projectId: 'p-life', statusId: 's-l-plan', dueOffset: 5, priority: 'low'},
-    {id: 't-15', title: '给爸妈订生日蛋糕', notes: '提前一天再确认配送时间', projectId: 'p-life', statusId: 's-l-plan', dueOffset: 6, priority: 'medium'},
-    {id: 't-16', title: '续办图书证', notes: '', projectId: 'p-life', statusId: 's-l-plan', dueOffset: null, priority: 'low'},
-    {id: 't-17', title: '预约年度体检', notes: '对比两家体检机构的套餐', projectId: 'p-life', statusId: 's-l-doing', dueOffset: 2, priority: 'high'},
-    {id: 't-18', title: '等快递送达显示器支架', notes: '', projectId: 'p-life', statusId: 's-l-wait', dueOffset: 1, priority: 'low'},
-    {id: 't-19', title: '买跑鞋', notes: '', projectId: 'p-life', statusId: 's-l-done', dueOffset: -3, priority: 'low', previousStatusId: 's-l-plan'},
-  ]
-  const counters = new Map<string, number>()
-  const base = Date.now()
-  const todos: TodoTask[] = raw.map((item, index) => {
-    const key = `${item.projectId}/${item.statusId}`
-    const position = counters.get(key) ?? 0
-    counters.set(key, position + 1)
-    const created = new Date(base - (raw.length - index) * 3600000).toISOString()
-    return {
-      id: item.id,
-      title: item.title,
-      notes: item.notes,
-      projectId: item.projectId,
-      statusId: item.statusId,
-      priority: item.priority,
-      dueDate: item.dueOffset == null ? null : offsetISO(item.dueOffset),
-      position,
-      previousStatusId: item.previousStatusId || null,
-      createdAt: created,
-      updatedAt: created,
-    }
-  })
-  const widgets: TodoWidget[] = [
-    {id: 'w-list', type: 'list', projectId: 'all'},
-    {id: 'w-board', type: 'board', projectId: 'p-xstar'},
-  ]
-  return {projects, todos, widgets}
+export function emptyTodoData(): TodoData {
+  const projects = [defaultInbox()]
+  return {projects, todos: [], widgets: defaultWidgets(projects)}
 }
 
 export function defaultWidgets(projects: TodoProject[]): TodoWidget[] {
@@ -456,7 +411,7 @@ export function loadTodo(force = false): Promise<void> {
     await startTodoSync()
     const raw = await invoke<unknown>('get_todo_state')
     if (raw == null) {
-      const fresh = seedTodoData()
+      const fresh = emptyTodoData()
       const layout = normalizeWidgets(fresh.projects, fresh.widgets, !IS_PANEL)
       applyData({projects: fresh.projects, todos: fresh.todos, widgets: layout.widgets})
       ensureUiValid()
@@ -467,7 +422,7 @@ export function loadTodo(force = false): Promise<void> {
       applyData(next.data)
       ensureUiValid()
       loaded.value = true
-      if (!IS_PANEL && next.layoutChanged) await saveTodo()
+      if (next.layoutChanged) await saveTodo()
     }
   })().finally(() => {
     loadTask = null
@@ -476,15 +431,17 @@ export function loadTodo(force = false): Promise<void> {
   return task
 }
 
-function normalizeLoaded(raw: unknown): {data: TodoData; layoutChanged: boolean} {
-  if (!isRecord(raw) || !Array.isArray(raw.projects) || !Array.isArray(raw.todos)) {
-    const fresh = seedTodoData()
+function normalizeLoaded(input: unknown): {data: TodoData; layoutChanged: boolean} {
+  if (!isRecord(input) || !Array.isArray(input.projects) || !Array.isArray(input.todos)) {
+    const fresh = emptyTodoData()
     const layout = normalizeWidgets(fresh.projects, fresh.widgets, !IS_PANEL)
     return {data: {projects: fresh.projects, todos: fresh.todos, widgets: layout.widgets}, layoutChanged: layout.layoutChanged}
   }
+  const cleaned = stripLegacySampleData(input)
+  const raw = cleaned.value
   const projects: TodoProject[] = []
   const seenProjects = new Set<string>()
-  for (const p of raw.projects) {
+  for (const p of raw.projects as unknown[]) {
     if (!isRecord(p)) continue
     const id = String(p.id || ''), name = String(p.name || '').trim()
     if (!id || seenProjects.has(id) || !name || name.length > 24 || !Array.isArray(p.statuses)) continue
@@ -505,14 +462,14 @@ function normalizeLoaded(raw: unknown): {data: TodoData; layoutChanged: boolean}
   }
   if (!projects.some(p => p.id === 'inbox')) projects.unshift(defaultInbox())
   if (!projects.length) {
-    const fresh = seedTodoData()
+    const fresh = emptyTodoData()
     const layout = normalizeWidgets(fresh.projects, fresh.widgets, !IS_PANEL)
-    return {data: {projects: fresh.projects, todos: fresh.todos, widgets: layout.widgets}, layoutChanged: layout.layoutChanged}
+    return {data: {projects: fresh.projects, todos: fresh.todos, widgets: layout.widgets}, layoutChanged: layout.layoutChanged || cleaned.changed}
   }
   const projectMap = new Map(projects.map(p => [p.id, p]))
   const todos: TodoTask[] = []
   const seenTasks = new Set<string>()
-  for (const t of raw.todos) {
+  for (const t of raw.todos as unknown[]) {
     if (!isRecord(t)) continue
     const id = String(t.id || '')
     const title = String(t.title || '').trim()
@@ -542,7 +499,7 @@ function normalizeLoaded(raw: unknown): {data: TodoData; layoutChanged: boolean}
     })
   }
   const layout = normalizeWidgets(projects, raw.widgets, !IS_PANEL)
-  return {data: {projects, todos, widgets: layout.widgets}, layoutChanged: layout.layoutChanged}
+  return {data: {projects, todos, widgets: layout.widgets}, layoutChanged: layout.layoutChanged || cleaned.changed}
 }
 
 /* ============================================================
@@ -1096,30 +1053,6 @@ export function deleteProject(projectId: string) {
     },
   })
 }
-export function resetDemo() {
-  askConfirm({
-    title: '恢复示例数据',
-    message: '恢复示例数据会覆盖当前全部待办、项目和状态，确定继续？',
-    confirmLabel: '恢复示例数据',
-    icon: 'reset',
-    danger: false,
-    onConfirm: () => {
-      const fresh = seedTodoData()
-      const layout = normalizeWidgets(fresh.projects, fresh.widgets, !IS_PANEL)
-      applyData({projects: fresh.projects, todos: fresh.todos, widgets: layout.widgets})
-      todoUi.filter = 'all'
-      todoUi.search = ''
-      todoUi.view = 'board'
-      todoUi.calMonth = startOfMonth(new Date())
-      manageProjectId.value = 'inbox'
-      manageCardId.value = layout.widgets[0]?.id || null
-      void saveTodo()
-      persistPrefs()
-      toast('已恢复示例数据')
-    },
-  })
-}
-
 /* ============================================================
  * 桌面卡片管理
  * ============================================================ */
@@ -1145,11 +1078,6 @@ export function addWidget(): TodoWidget {
   manageCardId.value = card.id
   void saveTodo()
   return card
-}
-export function addCardFromDesktop() {
-  const card = addWidget()
-  openCardManager(card.id)
-  toast('已添加桌面卡片，可选择列表或项目泳道')
 }
 export function addCardFromPage() {
   addWidget()
@@ -1519,12 +1447,10 @@ export function useTodo() {
     setDoneStatus,
     deleteStatus,
     deleteProject,
-    resetDemo,
     // 卡片与布局
     openCardManager,
     selectManageCard,
     addWidget,
-    addCardFromDesktop,
     addCardFromPage,
     resetCardLayout,
     setCardType,

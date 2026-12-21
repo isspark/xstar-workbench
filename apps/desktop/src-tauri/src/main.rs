@@ -337,12 +337,12 @@ fn set_dock_always_on_top(app:tauri::AppHandle,host:State<'_,Host>,enabled:bool)
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
   let mut n=s.cfg.clone();n.dock_always_on_top=enabled;s.commit(n,None)?;drop(s);
   if let Some(window)=app.get_webview_window("dock"){
-    bar::apply_topmost(&window,enabled)?;
-    window.set_always_on_top(enabled).map_err(|e|e.to_string())?;
+    // Only update the taskbar that is actually on screen; changing the
+    // setting must never resurrect a closed XStar taskbar window.
+    if window.is_visible().unwrap_or(false){bar::apply_topmost(&window,enabled)?;}
   }
   if let Some(window)=app.get_webview_window("desktop-dock"){
-    bar::apply_topmost(&window,enabled)?;
-    window.set_always_on_top(enabled).map_err(|e|e.to_string())?;
+    if window.is_visible().unwrap_or(false){bar::apply_dock_topmost(&window,enabled,window.is_focused().unwrap_or(false))?;}
   }
   Ok(())
 }

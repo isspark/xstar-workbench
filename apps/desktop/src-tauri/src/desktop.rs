@@ -302,7 +302,7 @@ pub fn setup(app: &AppHandle, safe: bool) -> Result<(), Box<dyn std::error::Erro
         })
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
-            "restore-bar" => crate::bar::disable(app),
+            "restore-bar" => crate::bar::leave_taskbar(app),
             "show" => {
                 let _ = restore(app, false);
             }

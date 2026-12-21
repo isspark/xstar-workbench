@@ -19,7 +19,7 @@ const emit = defineEmits<{openPage: [index: string]}>()
 const todo = useTodo()
 const {
   data, loaded, loadTodo, saveTodo, bringCardToFront, toggleTask, openTaskEditor,
-  moveTask, openCardManager, addCardFromDesktop, prepareOpenCard,
+  moveTask, openCardManager, prepareOpenCard,
   widgetById,
 } = todo
 
@@ -275,15 +275,10 @@ function endCardDragCleanup() {
 <template>
   <div class="todo-app todo-desktop-root">
     <div class="todo-desktop-layer" :class="{quiet: props.quiet}">
-      <div class="todo-desk-bar">
-        <button v-if="loaded" type="button" class="todo-desk-add" title="在桌面添加一张待办卡片" @click="addCardFromDesktop">
-          <Plus/><span>添加待办卡片</span>
-        </button>
-      </div>
       <template v-if="loaded">
         <div v-if="!data.widgets.length" class="desk-empty-hint">
           <LayoutGrid/>
-          <div><b>还没有待办卡片</b><small>点击右上角「添加待办卡片」创建列表或项目泳道卡片</small></div>
+          <div><b>还没有待办卡片</b><small>在开始窗口顶部的「待办管理」→「桌面卡片」中添加列表或项目泳道卡片</small></div>
         </div>
         <section
           v-for="card in data.widgets" :key="card.id"
@@ -301,12 +296,10 @@ function endCardDragCleanup() {
             <header class="widget-head" title="按住标题栏拖动卡片">
               <div class="widget-title">
                 <span class="icon-badge"><SquareCheck/></span>
-                <div>
-                  <h3>待办事项</h3>
-                  <p>
-                    <template v-if="scopedProject(card)">{{ scopedProject(card)?.name }} · </template>{{ listOpenTasks(card).length }} 项未完成<template v-if="listOverdueCount(card)"> · <b>{{ listOverdueCount(card) }} 项逾期</b></template>
-                  </p>
-                </div>
+                <h3>待办事项</h3>
+                <p>
+                  <template v-if="scopedProject(card)">{{ scopedProject(card)?.name }} · </template>{{ listOpenTasks(card).length }} 项未完成<template v-if="listOverdueCount(card)"> · <b>{{ listOverdueCount(card) }} 项逾期</b></template>
+                </p>
               </div>
               <div class="widget-actions">
                 <button type="button" class="icon-btn" title="打开完整待办" aria-label="打开完整待办" @click="openCard(card)"><ArrowUpRight/></button>
@@ -332,17 +325,15 @@ function endCardDragCleanup() {
                 {{ scopedProject(card) ? `「${scopedProject(card)?.name}」暂无未完成任务` : '暂无待办，点击右上角 + 添加' }}
               </div>
             </div>
-            <button type="button" class="card-resize" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
+            <button type="button" class="card-grip" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
           </template>
 
           <template v-else>
             <header class="widget-head" title="按住标题栏拖动卡片">
               <div class="widget-title">
                 <span class="icon-badge board" :style="{'--c': projectById(card.projectId)?.color || '#818cf8'}"><Columns3/></span>
-                <div>
-                  <h3>{{ projectById(card.projectId)?.name }}</h3>
-                  <p>项目泳道 · {{ data.todos.filter(t => t.projectId === card.projectId && !isTaskDone(t)).length }} 项未完成 · {{ data.todos.filter(t => t.projectId === card.projectId).length }} 项</p>
-                </div>
+                <h3>{{ projectById(card.projectId)?.name }}</h3>
+                <p>{{ data.todos.filter(t => t.projectId === card.projectId && !isTaskDone(t)).length }} 项未完成 · {{ data.todos.filter(t => t.projectId === card.projectId).length }} 项</p>
               </div>
               <div class="widget-actions">
                 <button type="button" class="icon-btn" title="打开完整泳道图" aria-label="打开完整泳道图" @click="openCard(card)"><ArrowUpRight/></button>
@@ -392,7 +383,7 @@ function endCardDragCleanup() {
                 </div>
               </div>
             </div>
-            <button type="button" class="card-resize" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
+            <button type="button" class="card-grip" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
           </template>
         </section>
       </template>

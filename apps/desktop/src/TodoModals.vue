@@ -11,7 +11,7 @@ const {
   data, modal, confirm, manageProjectId, manageCard, manageProject,
   projectById, selectManageProject, addProject, renameProject, setProjectColor,
   addStatus, moveStatus, renameStatus, setStatusColor, setDoneStatus, deleteStatus, deleteProject,
-  resetDemo, closeModal, saveTask, deleteTask, syncDraftStatus, describeWidget, selectManageCard,
+  closeModal, saveTask, deleteTask, syncDraftStatus, describeWidget, selectManageCard,
   addCardFromPage, setCardType, setCardProject, resetCardLayout, deleteCard, resolveConfirm, applyImport,
 } = todo
 
@@ -262,7 +262,6 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
           </section>
         </div>
         <div class="modal-foot">
-          <button type="button" class="btn subtle" @click="resetDemo"><RotateCcw/>恢复示例数据</button>
           <span class="spacer"/>
           <button type="button" class="btn primary" @click="closeModal">完成</button>
         </div>

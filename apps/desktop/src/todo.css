@@ -32,7 +32,6 @@
   --todo-check-border: rgba(255,255,255,.3);
   --todo-glass-bg: linear-gradient(180deg,rgba(30,34,72,.62),rgba(20,23,52,.55));
   --todo-glass-shadow: 0 20px 55px rgba(4,6,24,.42),inset 0 1px rgba(255,255,255,.09);
-  --todo-card-resize-bg: rgba(23,26,58,.72);
   --todo-well: rgba(7,9,26,.34);
   --todo-well-soft: rgba(3,5,20,.24);
   --todo-day-bg: rgba(8,10,28,.24);
@@ -68,7 +67,6 @@
   --todo-check-border: rgba(31,41,72,.28);
   --todo-glass-bg: linear-gradient(180deg,rgba(255,255,255,.76),rgba(245,246,255,.62));
   --todo-glass-shadow: 0 18px 45px rgba(31,41,72,.14),inset 0 1px rgba(255,255,255,.75);
-  --todo-card-resize-bg: rgba(255,255,255,.82);
   --todo-well: rgba(31,41,72,.045);
   --todo-well-soft: rgba(31,41,72,.03);
   --todo-day-bg: rgba(31,41,72,.025);
@@ -105,15 +103,6 @@ body .todo-app p{margin:0;font-size:inherit;line-height:inherit;opacity:1}
 /* ============ 桌面卡片层 ============ */
 .todo-desktop-root{position:static;pointer-events:none;color:inherit}
 .todo-desktop-layer{position:fixed;inset:0;z-index:2;pointer-events:none;color:inherit}
-.todo-desk-bar{position:fixed;top:18px;right:26px;z-index:100000;pointer-events:none}
-.todo-desk-add{
-  pointer-events:auto;display:inline-flex;align-items:center;gap:5px;padding:6px 12px;border-radius:99px;
-  background:color-mix(in srgb, currentColor 7%, transparent);border:1px solid var(--line);
-  color:inherit;font-size:11.5px;font-weight:500;backdrop-filter:blur(18px);
-  transition:background .15s,border-color .15s,color .15s;
-}
-.todo-desk-add:hover{background:color-mix(in srgb, var(--todo-accent, #818cf8) 22%, transparent);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 55%, transparent);color:var(--todo-ink-on-tint)}
-.todo-desk-add svg{width:13px;height:13px}
 .todo-app .desk-empty-hint{
   position:fixed;right:clamp(24px,4vw,64px);top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:12px;
   padding:16px 18px;border-radius:18px;color:var(--muted);font-size:12.5px;line-height:1.6;pointer-events:none;
@@ -132,14 +121,6 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .todo-widget.is-dragging,.todo-app .todo-widget.is-resizing{transition:none;user-select:none}
 .todo-app .todo-widget.is-dragging{box-shadow:0 30px 80px rgba(2,4,20,.65),inset 0 1px rgba(255,255,255,.12);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 55%, transparent)}
 .todo-app .todo-widget.is-resizing{box-shadow:0 24px 60px rgba(2,4,20,.55),inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
-.todo-app .todo-widget .card-resize{
-  position:absolute;right:5px;bottom:5px;z-index:3;
-  width:23px;height:23px;border-radius:8px;display:grid;place-items:center;cursor:nwse-resize;touch-action:none;
-  background:color-mix(in srgb, currentColor 8%, transparent);border:1px solid var(--line);color:var(--muted);
-  opacity:.68;transition:opacity .15s,background .15s,border-color .15s,color .15s;
-}
-.todo-app .todo-widget .card-resize::before{content:'';width:9px;height:9px;background:repeating-linear-gradient(135deg,transparent 0 2.5px,currentColor 2.5px 3.5px);opacity:.8}
-.todo-app .todo-widget .card-resize:hover{opacity:1;background:color-mix(in srgb, var(--todo-accent, #818cf8) 24%, transparent);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
 .todo-app .widget-type-list .widget-empty{color:var(--faint)}
 
 /* ============ 完整页面 ============ */
@@ -226,25 +207,21 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .todo-widget.is-dragging, .todo-app .todo-widget.is-resizing{transition:none;user-select:none}
 .todo-app .todo-widget.is-dragging{box-shadow:0 30px 80px rgba(2,4,20,.65),inset 0 1px var(--todo-surface-5);border-color:rgba(129,140,248,.55)}
 .todo-app .todo-widget.is-resizing{box-shadow:0 24px 60px rgba(2,4,20,.55),inset 0 0 0 1px rgba(129,140,248,.45)}
-.todo-app .widget-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex:none;cursor:grab;touch-action:none;user-select:none}
+.todo-app .widget-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;cursor:grab;touch-action:none;user-select:none}
 .todo-app .widget-head:active{cursor:grabbing}
 .todo-app .widget-head button{cursor:pointer;touch-action:auto}
-.todo-app .widget-title{display:flex;align-items:center;gap:11px;min-width:0}
+.todo-app .widget-title{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
 .todo-app .widget-actions{display:flex;align-items:center;gap:1px;flex-shrink:0;margin-right:-4px}
 .todo-app .widget-actions .icon-btn{width:28px;height:28px}
 .todo-app .widget-actions .icon-btn svg{width:14px;height:14px}
 .todo-app .widget-title .icon-badge{
-  width:38px;height:38px;border-radius:12px;display:grid;place-items:center;flex-shrink:0;
-  background:linear-gradient(135deg,rgba(129,140,248,.36),rgba(56,189,248,.22));
-  border:1px solid rgba(129,140,248,.35);color:var(--todo-accent-ink-strong);
+  width:18px;height:18px;border-radius:0;display:grid;place-items:center;flex-shrink:0;
+  background:none;border:0;color:var(--accent);
 }
-.todo-app .widget-title .icon-badge.board{
-  background:color-mix(in srgb,var(--c,#818cf8) 26%,var(--todo-surface-1));
-  border-color:color-mix(in srgb,var(--c,#818cf8) 46%,transparent);color:#fff;
-}
-.todo-app .widget-title .icon-badge svg{width:19px;height:19px}
-.todo-app .widget-title h3{font-size:15px;font-weight:600;letter-spacing:.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.todo-app .widget-title p{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.todo-app .widget-title .icon-badge.board{background:none;border:0;color:var(--c,#818cf8)}
+.todo-app .widget-title .icon-badge svg{width:18px;height:18px;stroke-width:1.8}
+.todo-app .widget-title h3{font-size:15px;font-weight:600;letter-spacing:.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+.todo-app .widget-title p{font-size:11.5px;color:var(--muted);margin-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .todo-app .widget-title p b{color:var(--todo-danger-ink);font-weight:600}
 .todo-app .widget-list{margin-top:6px;display:flex;flex-direction:column}
 .todo-app .widget-type-list .widget-list{flex:1;min-height:0;overflow-y:auto;padding-right:2px;padding-bottom:14px}
@@ -261,17 +238,9 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .w-meta .w-overdue{color:var(--todo-danger-ink)}
 .todo-app .widget-empty{padding:22px 8px 16px;text-align:center;font-size:12px;color:var(--faint)}
 .todo-app .widget-type-list .widget-empty{flex:1;display:flex;align-items:center;justify-content:center;min-height:70px}
-.todo-app .card-resize{
-  position:absolute;right:5px;bottom:5px;z-index:3;
-  width:23px;height:23px;border-radius:8px;display:grid;place-items:center;cursor:nwse-resize;touch-action:none;
-  background:var(--todo-card-resize-bg);border:1px solid var(--line);color:var(--muted);backdrop-filter:blur(8px);
-  opacity:.68;transition:opacity .15s,background .15s,border-color .15s,color .15s;
-}
-.todo-app .card-resize::before{content:'';width:9px;height:9px;background:repeating-linear-gradient(135deg,transparent 0 2.5px,currentColor 2.5px 3.5px);opacity:.8}
-.todo-app .card-resize:hover{opacity:1;background:rgba(129,140,248,.24);border-color:rgba(129,140,248,.45);color:var(--todo-accent-ink)}
 
 /* 桌面 · 项目泳道卡片 */
-.todo-app .widget-type-board .widget-title h3{max-width:190px}
+.todo-app .widget-type-board .widget-title h3{max-width:190px;flex-shrink:1;min-width:0}
 .todo-app .widget-type-board .lane-cols{
   flex:1;min-height:0;gap:8px;margin-top:11px;padding-bottom:4px;overflow-x:auto;overflow-y:hidden;align-items:stretch;
 }

@@ -38,19 +38,32 @@ pub async fn hotkeys(app: AppHandle, enabled: Option<bool>) -> R<Vec<String>> {
     Ok(vec![])
 }
 
-pub fn disable(app: &AppHandle) {
+fn disable_taskbar(app: &AppHandle) {
     ENABLED.store(false, Ordering::Relaxed);
     MANUAL_POSITION.store(false, Ordering::Relaxed);
     if let Some(bar) = app.get_webview_window("dock") {
         let _ = bar.hide();
     }
+    #[cfg(windows)]
+    let _ = app.run_on_main_thread(win::clear);
+    let _ = app.emit("bar-enabled", false);
+}
+
+/// Turn the optional XStar taskbar off and bring the independent Dock back.
+/// The desktop-dock window is the single owner of the Dock, so leaving it
+/// hidden while the desktop shows its inline fallback Dock results in two
+/// docks at once.
+pub fn leave_taskbar(app: &AppHandle) {
+    disable_taskbar(app);
+    let _ = sync_desktop_dock(app);
+}
+
+pub fn disable(app: &AppHandle) {
+    disable_taskbar(app);
     if let Some(bar) = app.get_webview_window("desktop-dock") {
         let _ = bar.hide();
         let _ = app.emit("desktop-dock-enabled", false);
     }
-    #[cfg(windows)]
-    let _ = app.run_on_main_thread(win::clear);
-    let _ = app.emit("bar-enabled", false);
 }
 
 /// Apply the taskbar's z-order using the HWND directly. WebView window
@@ -65,17 +78,13 @@ pub fn apply_topmost(window: &WebviewWindow, enabled: bool) -> R {
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, HWND_TOP, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOACTIVATE, SWP_SHOWWINDOW, ShowWindow, SW_SHOWNOACTIVATE,
+            SWP_NOACTIVATE,
         };
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
         // Do not turn the Dock into a bare WS_POPUP window here. Keeping the
         // styles tao creates for an undecorated window (as the desktop and
         // page windows do) is what keeps WebView2 from painting its classic
         // title bar over the transparent Dock when the window gets focus.
-        // A non-topmost Dock still has to sit above the full-screen desktop
-        // surface. HWND_NOTOPMOST places it below that surface and makes the
-        // window look and behave as if it were hidden. HWND_TOP preserves the
-        // normal z-order while leaving the TOPMOST flag disabled.
         let insert_after = if enabled { HWND_TOPMOST } else { HWND_TOP };
         if SetWindowPos(
             hwnd,
@@ -84,18 +93,46 @@ pub fn apply_topmost(window: &WebviewWindow, enabled: bool) -> R {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         ) == 0 {
             return Err("无法更新 Dock 窗口层级".into());
         }
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    Ok(())
+}
+
+/// Independent Dock z-order: pinned docks stay topmost; otherwise the Dock is
+/// only topmost while it owns focus and returns to normal window order on blur.
+pub fn apply_dock_topmost(window: &WebviewWindow, pinned: bool, focused: bool) -> R {
+    let topmost = pinned || focused;
+    let _ = window.set_always_on_bottom(false);
+    let _ = window.set_always_on_top(topmost);
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE,
+        };
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        if SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        ) == 0 {
+            return Err("无法更新 Dock 窗口层级".into());
+        }
     }
     Ok(())
 }
 
 pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
     MANUAL_POSITION.store(false, Ordering::Relaxed);
-    let (enabled,topmost)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top)};
+    let (enabled,topmost)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!ENABLED.load(Ordering::Relaxed)&&!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top)};
     let window=match app.get_webview_window("desktop-dock"){
         Some(w)=>w,
         None=>return Ok(false),
@@ -105,7 +142,7 @@ pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
     // 720x96 creation size here made the window grow downward (and clip the
     // dock) whenever the launcher restored the desktop or opened Start.
     window.show().map_err(|e|e.to_string())?;
-    let _=apply_topmost(&window,topmost);
+    let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
     window.show().map_err(|e|e.to_string())?;
     let _=app.emit("desktop-dock-enabled",true);
     Ok(true)
@@ -118,15 +155,18 @@ pub fn prepare_desktop_dock(app:&AppHandle)->R {
         .title("XStar · Dock").decorations(false).shadow(false).transparent(true)
         .resizable(false).skip_taskbar(true).focused(false).inner_size(720.,96.)
         .always_on_top(topmost).visible(true).build().map(|window| {
-            let _=apply_topmost(&window,topmost);
+            let _=apply_dock_topmost(&window,topmost,false);
             // Place the freshly created window once. The page reports its
             // measured content size afterwards, so this is the only geometry
             // adjustment that belongs to the native side.
             let _=position_desktop_dock(&window,&theme);
             let h=app.clone();
+            let event_window=window.clone();
             window.on_window_event(move |event|{
-                if let tauri::WindowEvent::Focused(false)=event {
-                    let _=h.emit("desktop-dock-blur",());
+                if let tauri::WindowEvent::Focused(focused)=event {
+                    let pinned=h.state::<Host>().0.lock().map(|s|s.cfg.dock_always_on_top).unwrap_or(false);
+                    let _=apply_dock_topmost(&event_window,pinned,*focused);
+                    if !*focused { let _=h.emit("desktop-dock-blur",()); }
                 }
             });
         }).map_err(|e|e.to_string())
@@ -167,7 +207,7 @@ pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool,scale:
         window.set_size(tauri::PhysicalSize::new(new_size.width,new_size.height)).map_err(|e|e.to_string())?;
         window.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
     }
-    apply_topmost(&window,topmost)?;
+    apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false))?;
     // Do not clip the Dock with SetWindowRgn: setting a window region makes
     // DWM turn off non-client rendering for this window, so the classic white
     // title bar is painted over the Dock as soon as it receives focus. The
@@ -369,7 +409,7 @@ fn position_desktop_dock_size(window:&WebviewWindow,theme:&serde_json::Value,wid
 #[tauri::command]
 pub async fn bar_mode(app: AppHandle, enabled: bool) -> R {
     if !enabled {
-        disable(&app);
+        leave_taskbar(&app);
         return Ok(());
     }
     crate::tasks::check_dock(&app.state::<Host>())?;
@@ -396,7 +436,7 @@ pub async fn bar_mode(app: AppHandle, enabled: bool) -> R {
             w.on_window_event(move |event| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    disable(&h);
+                    leave_taskbar(&h);
                 }
             });
             w
@@ -445,14 +485,20 @@ pub fn maintain(app: &AppHandle) {
     if !ENABLED.load(Ordering::Relaxed) {
         if let Some(window)=app.get_webview_window("desktop-dock") {
             let (enabled,topmost)=app.state::<Host>().0.lock().map(|s|(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top)).unwrap_or((false,false));
-            if enabled {
+            let main_visible=app.get_webview_window("main").map(|w|w.is_visible().unwrap_or(false)&&!w.is_minimized().unwrap_or(true)).unwrap_or(false);
+            let was_visible=window.is_visible().unwrap_or(false);
+            if enabled&&main_visible {
                 // Tauri may report its default 800x600 host size until the
                 // WebView is ready. Retry the canonical Dock geometry only
                 // while that default is still present; frontend content can
                 // later request its measured size without being overwritten.
-                let _=window.show(); let _=apply_topmost(&window,topmost);
+                let _=window.show(); let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
+                if !was_visible { let _=app.emit("desktop-dock-enabled",true); }
             }
-            else { let _=window.hide(); }
+            else {
+                let _=window.hide();
+                if was_visible { let _=app.emit("desktop-dock-enabled",false); }
+            }
         }
         return;
     }
@@ -505,7 +551,7 @@ pub fn bar_action(app: AppHandle, action: String) -> R {
         "restore" => {
             #[cfg(windows)]
             win::restore_taskbar()?;
-            disable(&app);
+            leave_taskbar(&app);
             Ok(())
         }
         #[cfg(windows)]
