@@ -3,7 +3,7 @@ import {listen} from '@tauri-apps/api/event'
 import {onUnmounted, ref} from 'vue'
 
 type Rect = [number,number,number,number,number]
-const selectors = '#clock time, #date, #desk section, #desk footer, #desk .fallback, output:not(:empty)'
+const selectors = '#clock time, #date, #desk section, #desk footer, #desk .fallback, #desk .todo-desk-add, #desk .todo-modals-root .modal-backdrop, output:not(:empty)'
 
 function widgetRects():Rect[] {
   const scale = window.devicePixelRatio

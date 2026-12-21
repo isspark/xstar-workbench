@@ -2,7 +2,7 @@
 import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
-import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,Palette,Plus,Settings,Sparkles,SquareTerminal,Terminal,X,AppWindow} from 'lucide-vue-next'
+import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,ListTodo,Palette,Plus,Settings,Sparkles,SquareTerminal,Terminal,X,AppWindow} from 'lucide-vue-next'
 import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
@@ -16,6 +16,9 @@ import {apps,useDockTasks,useThumbnails,dockLabel,dockMenu,setPin,type DockItem,
 import StartMenu from './StartMenu.vue'
 import GroupManager from './GroupManager.vue'
 import ProgramIcon from './ProgramIcon.vue'
+import TodoDesktop from './TodoDesktop.vue'
+import TodoPage from './TodoPage.vue'
+import {applyTodoRoute} from './todo'
 import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
 
 // Shared classic scripts own the canvas and workshop; Vue owns the live widgets.
@@ -43,6 +46,7 @@ function closed(){
   panelOpen.value=false;pageHistory.value=[];page.value='launcher';group.value='';clear();void native.hide()
 }
 function cancelPage(event:Event){
+  if(document.querySelector('.app-shell .todo-modals-root .modal-backdrop')){event.preventDefault();return}
   if(editing.value){event.preventDefault();closeShell();return}
   if(pageHistory.value.length){event.preventDefault();void backPage()}
 }
@@ -52,8 +56,8 @@ type Gpu={name:string;usage?:number;temperature?:number;memory_used:number;memor
 type Metric={cpu:number;memory_used:number;memory_total:number;gpus:Gpu[];temperatures:Temperature[]}
 type ChartSeries={key:string;label:string;title?:string;value?:number;data:number[]}
 type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean}
-const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
-const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,plugins:Blocks,settings:Settings,windows:AppWindow}
+const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
+const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
 type MainTab='launcher'|'studio'|'group'|'plugins'|'settings'
 const navTabs=[
@@ -464,6 +468,7 @@ async function openPage(target:Page,index=''){
 async function showPage(target:Page,index=''){
   if(!isPanel)return requestPage(target,index)
   if(target==='studio'){await showStudio(Number(index)||0);return}
+  if(target==='todo')applyTodoRoute(index)
   const dlg=modal.value!
   const wasOpen=dlg.open&&panelOpen.value
   panelOpen.value=true;page.value=target;group.value=index;error.value=''
@@ -542,6 +547,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
 <template>
   <template v-if="!isPanel||editing">
   <DesktopFiles v-if="!isPanel&&mode==='desktop'" :cards="active('apps')?cards:[]" :show-items="desktopItemsVisible" @add="addToCard" @rename="renameMember" :quiet="quiet" @toggle-quiet="quiet=!quiet" @toggle-items="toggleDesktopItems" @organize="organize" @settings="openPage('settings')" @studio="openStudio" @hide="hideDesktop" @error="report"/>
+  <TodoDesktop v-if="!isPanel&&active('todo')" :quiet="quiet" @open-page="index=>requestPage('todo',index)"/>
   <main :class="{quiet}">
     <div id="clock"><template v-if="active('clock')">
       <time>{{now.toTimeString().slice(0,5)}}</time>
@@ -659,6 +665,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
           <p>将在所选目录中启动本地工具，请仅打开可信项目。</p>
           <button v-if="tools.length" class="new" :disabled="!project||busy" @click="launchAi"><Terminal/>启动会话</button>
         </div>
+        <TodoPage v-else-if="panelOpen&&page==='todo'&&active('todo')"/>
+        <p v-else-if="page==='todo'" class="shell-note">待办插件未启用，请前往插件中心启用。</p>
         <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
             @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>

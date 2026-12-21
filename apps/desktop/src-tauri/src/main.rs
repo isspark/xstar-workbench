@@ -36,8 +36,104 @@ fn get_config(host:State<'_,Host>)->R<Config>{
  Ok(cfg)
 }
  #[tauri::command]
-fn set_plugin(host:State<'_,Host>,id:String,op:String)->R<Vec<PluginInfo>>{let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;let mut n=s.cfg.clone();n.plugin(&id,&op)?;s.commit(n,Some((&id,&op)))?;Ok(plugins(&s))}
- #[tauri::command]
+async fn set_plugin(app:tauri::AppHandle,host:State<'_,Host>,id:String,op:String)->R<Vec<PluginInfo>>{
+ let list;
+ {
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;let mut n=s.cfg.clone();n.plugin(&id,&op)?;s.commit(n,Some((&id,&op)))?;
+  list=plugins(&s);
+ }
+ // The independent Dock window is created at startup only when the plugin is
+ // already active. Enabling it later must create and show that window too,
+ // otherwise the desktop falls back to the inline footer Dock. Building a
+ // window touches the UI thread, so this command stays async to keep it free.
+ if id=="dock"{let _=bar::prepare_desktop_dock(&app);let _=bar::sync_desktop_dock(&app);}
+ Ok(list)
+}
+ #[derive(Clone,Serialize)]
+struct TodoChanged{state:Value,origin:Option<String>}
+#[tauri::command]
+fn get_todo_state(host:State<'_,Host>)->R<Option<Value>>{
+ let s=host.0.lock().map_err(|_|"状态锁定失败")?;
+ if !s.cfg.enabled.contains_key("todo"){return Err("待办插件尚未安装".into())}
+ if !s.cfg.active("todo"){return Err("待办插件已停用".into())}
+ if s.safe{return Err("安全模式下无法读取待办数据".into())}
+ s.load_todo()
+}
+#[tauri::command]
+fn save_todo_state(app:tauri::AppHandle,host:State<'_,Host>,state:Value,origin:Option<String>)->R<()>{
+ let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+ if !s.cfg.active("todo"){return Err("待办插件未启用".into())}
+ if s.safe{return Err("安全模式下无法修改待办数据".into())}
+ s.save_todo(&state)?;
+ drop(s);
+ let _=app.emit("todo-changed",TodoChanged{state,origin});
+ Ok(())
+}
+#[cfg(windows)]
+fn pick_json_file(app:&tauri::AppHandle,save:bool,default_name:&str,title:&str)->R<Option<PathBuf>>{
+ use windows::core::{PCWSTR,PWSTR};
+ use windows::Win32::Foundation::HWND;
+ use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW,GetSaveFileNameW,OPENFILENAMEW,OFN_EXPLORER,OFN_FILEMUSTEXIST,OFN_HIDEREADONLY,OFN_NOCHANGEDIR,OFN_OVERWRITEPROMPT,OFN_PATHMUSTEXIST};
+ let owner:HWND=app.get_webview_window("panel").and_then(|w|w.hwnd().ok()).unwrap_or_default();
+ let wide=|value:&str|->Vec<u16>{value.encode_utf16().chain(std::iter::once(0)).collect()};
+ let title_w=wide(title);
+ let mut filter_w:Vec<u16>=Vec::new();
+ for (label,pattern) in [("Todo 备份 (*.json)","*.json"),("所有文件 (*.*)","*.*")] {
+  filter_w.extend(label.encode_utf16());filter_w.push(0);
+  filter_w.extend(pattern.encode_utf16());filter_w.push(0);
+ }
+ filter_w.push(0);
+ let mut buffer:Vec<u16>=vec![0u16;1024];
+ if save {for (i,ch) in default_name.encode_utf16().enumerate(){if i+1<buffer.len(){buffer[i]=ch;}}}
+ let default_ext=wide("json");
+ let mut file=OPENFILENAMEW{
+  lStructSize:std::mem::size_of::<OPENFILENAMEW>() as u32,
+  hwndOwner:owner,
+  lpstrFilter:PCWSTR(filter_w.as_ptr()),
+  nFilterIndex:1,
+  lpstrFile:PWSTR(buffer.as_mut_ptr()),
+  nMaxFile:buffer.len() as u32,
+  lpstrTitle:PCWSTR(title_w.as_ptr()),
+  lpstrDefExt:PCWSTR(default_ext.as_ptr()),
+  Flags:OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_HIDEREADONLY|if save{OFN_OVERWRITEPROMPT}else{OFN_FILEMUSTEXIST},
+  ..Default::default()
+ };
+ let ok=unsafe{if save{GetSaveFileNameW(&mut file)}else{GetOpenFileNameW(&mut file)}};
+ if !ok.as_bool(){return Ok(None)}
+ let len=buffer.iter().position(|&c|c==0).unwrap_or(buffer.len());
+ let path=String::from_utf16_lossy(&buffer[..len]);
+ if path.is_empty(){return Ok(None)}
+ Ok(Some(PathBuf::from(path)))
+}
+#[tauri::command]
+fn export_todo_file(app:tauri::AppHandle,data:String,filename:Option<String>)->R<Option<String>>{
+ if data.len()>store::TODO_LIMIT*2{return Err("导出内容过大".into())}
+ if serde_json::from_str::<Value>(&data).is_err(){return Err("导出内容格式无效".into())}
+ let name=filename.as_deref().unwrap_or("xstar-todos.json");
+ let name=std::path::Path::new(name).file_name().and_then(|v|v.to_str()).filter(|v|!v.is_empty()).unwrap_or("xstar-todos.json").to_string();
+ #[cfg(windows)]
+ {
+  let Some(mut path)=pick_json_file(&app,true,&name,"导出待办数据")? else {return Ok(None)};
+  if path.extension().and_then(|v|v.to_str()).is_none_or(|ext|!ext.eq_ignore_ascii_case("json")){path.set_extension("json");}
+  std::fs::write(&path,data.as_bytes()).map_err(|e|format!("写入导出文件失败：{e}"))?;
+  Ok(Some(path.display().to_string()))
+ }
+ #[cfg(not(windows))]
+ {let _=(&app,name);Err("当前平台不支持文件对话框".into())}
+}
+#[tauri::command]
+fn import_todo_file(app:tauri::AppHandle)->R<Option<String>>{
+ #[cfg(windows)]
+ {
+  let Some(path)=pick_json_file(&app,false,"","导入待办数据")? else {return Ok(None)};
+  let meta=std::fs::metadata(&path).map_err(|e|format!("读取导入文件失败：{e}"))?;
+  if meta.len()>2*1024*1024{return Err("文件不能超过 2 MB".into())}
+  std::fs::read_to_string(&path).map(Some).map_err(|e|format!("读取导入文件失败：{e}"))
+ }
+ #[cfg(not(windows))]
+ {let _=app;Err("当前平台不支持文件对话框".into())}
+}
+#[tauri::command]
 fn set_hidden(host:State<'_,Host>,id:String,hidden:bool)->R{let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;let mut n=s.cfg.clone();n.hidden.retain(|v|v!=&id);if hidden{n.hidden.push(id)}s.commit(n,None)}
  #[tauri::command]
 fn save_layout(app:tauri::AppHandle,host:State<'_,Host>,pins:Vec<String>,cards:Vec<store::AppCard>,previous:Vec<store::AppCard>,previous_pins:Vec<String>)->R{
@@ -282,7 +378,7 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|a
      let _=apph.emit("metrics",read_metrics(&mut sys));
   }
  });Ok(())})
-    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
+    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
      bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate

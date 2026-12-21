@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XStar · 待办事项原型</title>
+  <link rel="stylesheet" href="todo.css">
+</head>
+<body>
+  <!-- 模拟桌面：关闭完整面板后可看到桌面上的 Todo 卡片 -->
+  <div class="desktop" id="desktop">
+    <div class="desk-glow g1" aria-hidden="true"></div>
+    <div class="desk-glow g2" aria-hidden="true"></div>
+    <div class="desk-brand">
+      <span class="brand-mark">✦</span><b>XStar</b><em>桌面预览</em>
+      <button type="button" class="desk-add-btn" data-action="add-card" title="在桌面添加一张待办卡片">
+        <i data-lucide="plus"></i><span>添加待办卡片</span>
+      </button>
+    </div>
+
+    <div class="desk-clock">
+      <time id="desk-time">09:41</time>
+      <div id="desk-date"></div>
+    </div>
+
+    <div class="desk-cards" id="widget-root" aria-label="桌面 Todo 卡片"></div>
+
+    <footer class="desk-dock" aria-hidden="true">
+      <span class="dock-tile t1">X</span>
+      <span class="dock-tile t2">⌘</span>
+      <span class="dock-tile t3">▤</span>
+      <span class="dock-tile t4">✦</span>
+      <span class="dock-tile t5">◎</span>
+      <span class="dock-tile t6">⌘</span>
+      <i></i>
+      <span class="dock-tile t7">⋯</span>
+    </footer>
+  </div>
+
+  <!-- 完整页面：从桌面卡片进入 -->
+  <div class="panel-backdrop" id="panel-backdrop">
+    <section class="panel" role="dialog" aria-modal="true" aria-label="XStar 待办事项">
+      <header class="panel-head">
+        <div class="brand"><span class="brand-mark">✦</span><b>XStar</b></div>
+        <nav class="tabs" aria-label="主导航">
+          <button type="button" data-action="stub-tab">开始</button>
+          <button type="button" data-action="stub-tab">外观</button>
+          <button type="button" data-action="stub-tab">管理分组</button>
+          <button type="button" data-action="stub-tab">插件中心</button>
+          <button type="button" data-action="stub-tab">设置</button>
+        </nav>
+        <div class="head-right">
+          <span class="proto-chip">交互原型 · 数据保存在浏览器本地</span>
+          <button type="button" class="icon-btn" data-action="close-panel" title="关闭页面，查看桌面卡片 (Esc)" aria-label="关闭完整页面">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+      </header>
+
+      <div class="panel-body">
+        <div class="page-head">
+          <div class="page-title">
+            <span class="page-icon"><i data-lucide="square-check"></i></span>
+            <div>
+              <div class="eyebrow">官方插件 · todo</div>
+              <h1>待办事项</h1>
+              <p id="page-stats"></p>
+            </div>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn ghost" data-action="import" title="从 JSON 文件导入项目、状态和任务">
+              <i data-lucide="upload"></i><span>导入</span>
+            </button>
+            <button type="button" class="btn ghost" data-action="export" title="导出全部待办数据为 JSON">
+              <i data-lucide="download"></i><span>导出</span>
+            </button>
+            <button type="button" class="btn ghost" data-action="open-card-manager" title="管理桌面上的待办卡片：列表或项目泳道，可添加任意多张">
+              <i data-lucide="layout-grid"></i><span>桌面卡片</span>
+            </button>
+            <button type="button" class="btn ghost" data-action="manage-projects" title="管理项目与每个项目的状态泳道">
+              <i data-lucide="settings-2"></i><span>项目与状态</span>
+            </button>
+            <button type="button" class="btn primary" data-action="new-task">
+              <i data-lucide="plus"></i><span>新建任务</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="view-bar">
+          <div class="segmented" id="view-switch" role="tablist" aria-label="视图切换">
+            <button type="button" role="tab" data-action="set-view" data-view="board">
+              <i data-lucide="columns-3"></i><span>泳道图</span>
+            </button>
+            <button type="button" role="tab" data-action="set-view" data-view="list">
+              <i data-lucide="list-todo"></i><span>列表</span>
+            </button>
+            <button type="button" role="tab" data-action="set-view" data-view="calendar">
+              <i data-lucide="calendar-days"></i><span>日历</span>
+            </button>
+          </div>
+          <div class="project-filter" id="project-filter" role="group" aria-label="按项目筛选"></div>
+          <label class="search-box" title="搜索任务标题或备注">
+            <i data-lucide="search"></i>
+            <input id="search-input" type="search" placeholder="搜索任务…" aria-label="搜索任务" autocomplete="off">
+          </label>
+        </div>
+
+        <div class="view-root" id="view-root"></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+  </div>
+  <div class="modal-backdrop confirm-backdrop" id="confirm-backdrop" hidden></div>
+
+  <input type="file" id="import-file" accept="application/json,.json" hidden>
+  <div class="toast-stack" id="toast-stack" role="status" aria-live="polite"></div>
+
+  <script src="assets/lucide.min.js"></script>
+  <script src="todo.js"></script>
+</body>
+</html>

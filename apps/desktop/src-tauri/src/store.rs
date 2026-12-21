@@ -4,14 +4,16 @@ use serde_json::Value;
 use std::{collections::BTreeMap,io::{Cursor,Write},path::Path,sync::Mutex,time::Instant};
 use sha2::{Sha256,Digest};
 pub type R<T=()> = Result<T,String>;
-pub const WIDGETS:[&str;5]=["dock","apps","clock","monitor","ai"];
+pub const WIDGETS:[&str;6]=["dock","apps","clock","monitor","ai","todo"];
 pub const TOOLS:[&str;2]=["opencode","codex"];
-pub const CATALOG:[(&str,&str,&str);7]=[
+pub const TODO_LIMIT:usize=4*1024*1024;
+pub const CATALOG:[(&str,&str,&str);8]=[
  ("dock","Dock 任务栏","显示快捷栏、启动已固定的程序"),
  ("apps","应用分组","显示和启动已添加的应用"),
  ("clock","桌面时钟","读取本机时间"),
  ("monitor","系统资源","读取 CPU、物理内存使用量"),
  ("ai","AI 工作空间","保存所选目录和最近启动记录"),
+ ("todo","待办事项","按项目和自定义状态管理待办，支持桌面列表与项目泳道卡片"),
  ("opencode","OpenCode","依赖 AI 工作空间，启动已授权的 opencode.exe"),
  ("codex","Codex","依赖 AI 工作空间，启动已授权的 codex.exe")];
 pub fn package(id:&str)->R<Vec<u8>>{
@@ -100,12 +102,71 @@ impl Config {
  _=>return Err("不支持的操作".into())} Ok(())
  }
 }
+pub fn validate_todo(value:&Value)->R<()> {
+ use std::collections::{HashMap,HashSet};
+ let obj=value.as_object().ok_or("待办数据格式无效")?;
+ let projects=obj.get("projects").and_then(Value::as_array).ok_or("待办项目数据无效")?;
+ let todos=obj.get("todos").and_then(Value::as_array).ok_or("待办任务数据无效")?;
+ let widgets=obj.get("widgets").and_then(Value::as_array).ok_or("桌面卡片数据无效")?;
+ if projects.len()>100||todos.len()>5000||widgets.len()>50{return Err("待办数据超过数量限制".into())}
+ let mut project_ids:HashSet<&str>=HashSet::new();
+ let mut project_statuses:HashMap<&str,HashSet<&str>>=HashMap::new();
+ let mut status_ids:HashSet<&str>=HashSet::new();
+ let mut has_inbox=false;
+ for p in projects {
+  let p=p.as_object().ok_or("待办项目数据无效")?;
+  let id=p.get("id").and_then(Value::as_str).filter(|v|!v.is_empty()&&v.len()<=64).ok_or("待办项目 ID 无效")?;
+  if !project_ids.insert(id){return Err("待办项目 ID 重复".into())}
+  if id=="inbox"{has_inbox=true}
+  p.get("name").and_then(Value::as_str).map(str::trim).filter(|v|!v.is_empty()&&v.chars().count()<=24).ok_or("待办项目名称无效")?;
+  let statuses=p.get("statuses").and_then(Value::as_array).ok_or("项目状态无效")?;
+  if statuses.is_empty()||statuses.len()>20{return Err("项目状态数量无效".into())}
+  let (mut has_done,mut has_open)=(false,false);
+  let mut owned:HashSet<&str>=HashSet::new();
+  for s in statuses {
+   let s=s.as_object().ok_or("项目状态无效")?;
+   let sid=s.get("id").and_then(Value::as_str).filter(|v|!v.is_empty()&&v.len()<=64).ok_or("状态 ID 无效")?;
+   if !status_ids.insert(sid){return Err("状态 ID 重复".into())}
+   s.get("name").and_then(Value::as_str).map(str::trim).filter(|v|!v.is_empty()&&v.chars().count()<=16).ok_or("状态名称无效")?;
+   let done=s.get("isDone").and_then(Value::as_bool).unwrap_or(false);
+   if done{has_done=true}else{has_open=true}
+   owned.insert(sid);
+  }
+  if !has_done||!has_open{return Err("每个项目需要至少一个普通状态和一个完成状态".into())}
+  project_statuses.insert(id,owned);
+ }
+ if !has_inbox{return Err("待办数据缺少收件箱".into())}
+ let mut task_ids:HashSet<&str>=HashSet::new();
+ for t in todos {
+  let t=t.as_object().ok_or("待办任务数据无效")?;
+  let id=t.get("id").and_then(Value::as_str).filter(|v|!v.is_empty()&&v.len()<=64).ok_or("任务 ID 无效")?;
+  if !task_ids.insert(id){return Err("任务 ID 重复".into())}
+  t.get("title").and_then(Value::as_str).map(str::trim).filter(|v|!v.is_empty()&&v.chars().count()<=120).ok_or("任务标题无效")?;
+  let pid=t.get("projectId").and_then(Value::as_str).ok_or("任务项目无效")?;
+  if !project_ids.contains(pid){return Err("任务引用了不存在的项目".into())}
+  let sid=t.get("statusId").and_then(Value::as_str).ok_or("任务状态无效")?;
+  if !project_statuses.get(pid).is_some_and(|owned|owned.contains(sid)){return Err("任务引用的状态不属于该项目".into())}
+ }
+ let mut widget_ids:HashSet<&str>=HashSet::new();
+ for w in widgets {
+  let w=w.as_object().ok_or("桌面卡片数据无效")?;
+  let id=w.get("id").and_then(Value::as_str).filter(|v|!v.is_empty()&&v.len()<=64).ok_or("桌面卡片 ID 无效")?;
+  if !widget_ids.insert(id){return Err("桌面卡片 ID 重复".into())}
+  let kind=w.get("type").and_then(Value::as_str).ok_or("桌面卡片类型无效")?;
+  if kind!="list"&&kind!="board"{return Err("桌面卡片类型无效".into())}
+  let pid=w.get("projectId").and_then(Value::as_str).ok_or("桌面卡片项目无效")?;
+  if kind=="board"&&!project_ids.contains(pid){return Err("桌面卡片引用了不存在的项目".into())}
+  if kind=="list"&&pid!="all"&&!project_ids.contains(pid){return Err("桌面卡片引用了不存在的项目".into())}
+ }
+ if serde_json::to_vec(value).map_err(|_|"待办数据无法序列化")?.len()>TODO_LIMIT{return Err("待办数据超过大小限制".into())}
+ Ok(())
+}
 pub struct Store{pub db:Connection,pub cfg:Config,pub safe:bool,pub last:Option<(String,Instant)>}
 pub struct Host(pub Mutex<Store>);
 impl Store{
  pub fn open(path:&Path,safe:bool)->R<Self>{
  let db=Connection::open(path).map_err(|_|"数据库打开失败")?;
- db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
+ db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
  let failures:i32=db.query_row("SELECT attempts FROM startup",[],|r|r.get(0)).map_err(|_|"启动记录损坏")?;
  db.execute("UPDATE startup SET attempts=attempts+1",[]).map_err(|_|"无法写入启动记录")?;
  use rusqlite::OptionalExtension;
@@ -132,11 +193,32 @@ impl Store{
   self.cfg=next;
   Ok(())
  }
+ pub fn load_todo(&self)->R<Option<Value>> {
+  use rusqlite::OptionalExtension;
+  let text:Option<String>=self.db.query_row("SELECT value FROM todo WHERE id=1",[],|r|r.get(0)).optional().map_err(|_|"读取待办数据失败")?;
+  match text {
+   Some(text)=>{let value:Value=serde_json::from_str(&text).map_err(|_|"待办数据损坏")?;validate_todo(&value)?;Ok(Some(value))},
+   None=>Ok(None),
+  }
+ }
+ pub fn save_todo(&mut self,value:&Value)->R<()> {
+  validate_todo(value)?;
+  let text=serde_json::to_string(value).map_err(|_|"待办数据无法保存")?;
+  let tx=self.db.transaction().map_err(|_|"保存待办数据失败")?;
+  tx.execute("INSERT OR REPLACE INTO todo(id,value) VALUES(1,?)",[text]).map_err(|_|"保存待办数据失败")?;
+  tx.commit().map_err(|_|"保存待办数据失败")?;
+  Ok(())
+ }
  pub fn commit(&mut self,mut next:Config,op:Option<(&str,&str)>)->R{
   next.portables.retain(|key,_|next.pins.contains(key));
  let err="保存失败，已保留上一次配置";
  let tx=self.db.transaction().map_err(|_|err)?;
- match op{Some((id,"install"))=>{tx.execute("INSERT OR REPLACE INTO packages VALUES(?,?)",rusqlite::params![id,package(id)?]).map_err(|_|err)?;},Some((id,"remove"))=>{tx.execute("DELETE FROM packages WHERE id=?",[id]).map_err(|_|err)?;},_=>()}
+ match op{
+  Some((id,"install"))=>{tx.execute("INSERT OR REPLACE INTO packages VALUES(?,?)",rusqlite::params![id,package(id)?]).map_err(|_|err)?;},
+  Some((id,"remove"))=>{
+   tx.execute("DELETE FROM packages WHERE id=?",[id]).map_err(|_|err)?;
+   if id=="todo"{tx.execute("DELETE FROM todo",[]).map_err(|_|err)?;}
+  },_=>()}
  tx.execute("INSERT OR REPLACE INTO settings VALUES(1,?)",[serde_json::to_string(&next).map_err(|_|err)?]).map_err(|_|err)?;
  tx.commit().map_err(|_|err)?;self.cfg=next;Ok(())
  }
@@ -189,4 +271,50 @@ impl Store{
  #[test]fn tamper(){let mut b=package("monitor").unwrap();assert_eq!(identify(&b).unwrap(),"monitor");b.push(0);assert!(identify(&b).is_err());}
  #[test]fn dependencies(){let mut c=Config::default();assert!(c.plugin("codex","install").is_err());c.plugin("ai","install").unwrap();c.plugin("codex","install").unwrap();assert!(c.plugin("ai","disable").is_err());c.plugin("codex","disable").unwrap();assert!(c.plugin("ai","remove").is_err());}
  #[test]fn rollback(){let mut db=Store::open(Path::new(":memory:"),false).unwrap();let mut next=db.cfg.clone();next.plugin("clock","install").unwrap();db.db.execute_batch("DROP TABLE settings").unwrap();assert!(db.commit(next,Some(("clock","install"))).is_err());assert!(db.cfg.enabled.is_empty());assert_eq!(db.db.query_row("SELECT count(*) FROM packages",[],|r|r.get::<_,i64>(0)).unwrap(),0);}
+ fn todo_fixture()->Value{
+  serde_json::json!({
+   "projects":[
+    {"id":"inbox","name":"收件箱","color":"#38bdf8","statuses":[
+     {"id":"s1","name":"待办","color":"#60a5fa","isDone":false},
+     {"id":"s2","name":"已完成","color":"#34d399","isDone":true}
+    ]},
+    {"id":"p1","name":"项目","color":"#818cf8","statuses":[
+     {"id":"s3","name":"进行中","color":"#f59e0b","isDone":false},
+     {"id":"s4","name":"完成","color":"#34d399","isDone":true}
+    ]}
+   ],
+   "todos":[
+    {"id":"t1","title":"任务","notes":"","projectId":"inbox","statusId":"s1","priority":"high","dueDate":null,"position":0,"previousStatusId":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"},
+    {"id":"t2","title":"完成的任务","notes":"","projectId":"inbox","statusId":"s2","priority":"none","dueDate":"2026-01-02","position":0,"previousStatusId":"s1","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}
+   ],
+   "widgets":[
+    {"id":"w1","type":"list","projectId":"all","x":20,"y":90,"w":344,"h":340,"z":1},
+    {"id":"w2","type":"board","projectId":"p1","x":400,"y":90,"w":460,"h":340,"z":2}
+   ]
+  })
+ }
+ #[test]fn todo_validation_rejects_invalid_references(){
+  assert!(validate_todo(&todo_fixture()).is_ok());
+  let mut bad=todo_fixture();bad["projects"][0]["id"]="other".into();assert!(validate_todo(&bad).is_err());
+  let mut bad=todo_fixture();bad["projects"][1]["statuses"]=serde_json::json!([{"id":"s3","name":"进行中","color":"#f59e0b","isDone":false}]);assert!(validate_todo(&bad).is_err());
+  let mut bad=todo_fixture();bad["projects"][1]["statuses"][0]["id"]="s1".into();assert!(validate_todo(&bad).is_err());
+  let mut bad=todo_fixture();bad["todos"][0]["statusId"]="s3".into();assert!(validate_todo(&bad).is_err());
+  let mut bad=todo_fixture();bad["widgets"][1]["projectId"]="missing".into();assert!(validate_todo(&bad).is_err());
+  let mut bad=todo_fixture();bad["widgets"][0]["type"]="other".into();assert!(validate_todo(&bad).is_err());
+ }
+ #[test]fn todo_disable_keeps_data_and_uninstall_clears_it(){
+  let mut store=Store::open(Path::new(":memory:"),false).unwrap();
+  let mut cfg=store.cfg.clone();cfg.plugin("todo","install").unwrap();
+  store.commit(cfg,Some(("todo","install"))).unwrap();
+  store.save_todo(&todo_fixture()).unwrap();
+  assert_eq!(store.load_todo().unwrap().unwrap()["todos"].as_array().unwrap().len(),2);
+  let mut cfg=store.cfg.clone();cfg.plugin("todo","disable").unwrap();
+  store.commit(cfg,Some(("todo","disable"))).unwrap();
+  assert!(!store.cfg.active("todo"));
+  assert!(store.load_todo().unwrap().is_some());
+  let mut cfg=store.cfg.clone();cfg.plugin("todo","remove").unwrap();
+  store.commit(cfg,Some(("todo","remove"))).unwrap();
+  assert!(!store.cfg.enabled.contains_key("todo"));
+  assert!(store.load_todo().unwrap().is_none());
+ }
 }

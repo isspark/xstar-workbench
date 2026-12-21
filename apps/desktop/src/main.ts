@@ -2,6 +2,7 @@ import {createApp} from 'vue'
 import App from './App.vue'
 import './app.css'
 import './workshop.css'
+import './todo.css'
 
 // Small confirmation and naming dialogs stay with their owner. Keep their
 // title reachable even when the native window is resized during a drag.

@@ -3,6 +3,7 @@ import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {currentMonitor,getCurrentWindow,primaryMonitor} from '@tauri-apps/api/window'
+import {PhysicalPosition} from '@tauri-apps/api/dpi'
 import {Bell,ChevronRight,ChevronUp,Settings,SlidersHorizontal} from 'lucide-vue-next'
 import ProgramIcon from './ProgramIcon.vue'
 import {dockLabel,dockMenu,useDockTasks,type DockItem} from './dockTasks'
@@ -23,7 +24,7 @@ const logo=shared.logo||shared.logoVariants?.dawn||''
 let suppressClick=false
 let resizeTimer=0,lastMeasured='',placeDock=true,forcePlace=false,lastResizeAt=0,sizeKey=''
 let healTimer=0,retryTimer=0,retries=0,frameObserver:ResizeObserver|undefined
-type DockDrag={pointerId:number;node:HTMLElement;finish:()=>void}
+type DockDrag={pointerId:number;node:HTMLElement;finish:()=>Promise<void>}
 let dragState:DockDrag|undefined
 type ReorderState={pointerId:number;key:string;node:HTMLElement;axis:'x'|'y';start:number;previous:string[];move:(e:PointerEvent)=>void;end:(e:PointerEvent)=>void}
 let reorderState:ReorderState|undefined
@@ -185,18 +186,51 @@ async function openTray(){
     trayOpen.value=await invoke<boolean>('open_dock_tray',{anchor})
   }catch(e){error.value=String(e)}
 }
-async function startDockDrag(e:MouseEvent){
-  if(e.button!==0||dragState)return
+async function startDockDrag(e:PointerEvent){
+  if(e.button!==0||!e.isPrimary||dragState)return
   const target=e.target as Element
   if(target.closest('button,.dock-popup,.dock-window-popup'))return
+  e.preventDefault()
   placeDock=false
   const node=e.currentTarget as HTMLElement
-  const finish=async()=>{if(!dragState)return;dragState=undefined;window.removeEventListener('pointerup',finish,true);window.removeEventListener('pointercancel',finish,true);await new Promise(resolve=>window.setTimeout(resolve,220));await saveDockPosition()}
-  dragState={pointerId:0,node,finish}
-  window.addEventListener('pointerup',finish,true);window.addEventListener('pointercancel',finish,true)
-  // startDragging must run in the original pointer event turn. Waiting for an
-  // IPC round trip first loses the native mouse capture on Windows.
-  void invoke('begin_desktop_dock_drag').then(()=>finish()).catch(err=>{error.value=String(err);void finish()})
+  const pointerId=e.pointerId
+  const startX=e.screenX,startY=e.screenY
+  let origin:PhysicalPosition|undefined
+  let deltaX=0,deltaY=0,pending=0
+  let stopped=false
+  const place=()=>{
+    if(!origin)return Promise.resolve()
+    return native.setPosition(new PhysicalPosition(Math.round(origin.x+deltaX),Math.round(origin.y+deltaY))).catch(err=>{error.value=String(err)})
+  }
+  const move=(event:PointerEvent)=>{
+    if(event.pointerId!==pointerId)return
+    deltaX=(event.screenX-startX)*pixelRatio()
+    deltaY=(event.screenY-startY)*pixelRatio()
+    if(!origin||pending)return
+    pending=requestAnimationFrame(()=>{pending=0;void place()})
+  }
+  const finish=async()=>{
+    if(stopped)return
+    stopped=true
+    window.removeEventListener('pointermove',move,true)
+    window.removeEventListener('pointerup',finish,true)
+    window.removeEventListener('pointercancel',finish,true)
+    if(pending){cancelAnimationFrame(pending);pending=0}
+    try{if(node.hasPointerCapture(pointerId))node.releasePointerCapture(pointerId)}catch{}
+    dragState=undefined
+    if(origin)await place()
+    await saveDockPosition()
+  }
+  dragState={pointerId,node,finish}
+  try{node.setPointerCapture(pointerId)}catch{}
+  window.addEventListener('pointermove',move,true)
+  window.addEventListener('pointerup',finish,true)
+  window.addEventListener('pointercancel',finish,true)
+  try{
+    origin=await native.outerPosition()
+    if(stopped)return
+    if((deltaX||deltaY)&&!pending)pending=requestAnimationFrame(()=>{pending=0;void place()})
+  }catch(err){error.value=String(err);await finish()}
 }
 async function saveDockPosition(){
   try{
@@ -295,7 +329,7 @@ watch([items,theme],()=>{
 },{deep:true})
 watch(expanded,()=>void nextTick(()=>resizeNativeDock(0)))
  onUnmounted(()=>{
-   if(dragState){window.removeEventListener('pointerup',dragState.finish,true);window.removeEventListener('pointercancel',dragState.finish,true)}
+   if(dragState){void dragState.finish()}
    clearTimeout(resizeTimer);clearTimeout(retryTimer);clearInterval(healTimer)
    frameObserver?.disconnect();frameObserver=undefined
    clear();stops.forEach(stop=>stop())
@@ -303,8 +337,8 @@ watch(expanded,()=>void nextTick(()=>resizeNativeDock(0)))
 </script>
 <template>
   <div class="dock-stage" :data-icons="iconShape" :data-icon-bg="theme.iconBg ?? 0" :class="{popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" :style="vars()">
-    <div class="dock-frame" :class="{vertical:vertical(),popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" aria-label="Dock" @mousedown="startDockDrag" @contextmenu.prevent="menu()">
-     <div class="dock-shell" :class="{vertical:vertical()}" :data-style="theme.style??0" @mousedown="startDockDrag">
+    <div class="dock-frame" :class="{vertical:vertical(),popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" aria-label="Dock" @pointerdown="startDockDrag" @contextmenu.prevent="menu()">
+     <div class="dock-shell" :class="{vertical:vertical()}" :data-style="theme.style??0" @pointerdown="startDockDrag">
       <button class="dock-launcher" aria-label="打开或关闭开始" title="打开或关闭开始窗口" @click="openLauncher" v-html="logo"/>
        <em aria-hidden="true"/>
       <div class="dock-pinned" @wheel="e=>{if(!vertical()){e.preventDefault();(e.currentTarget as HTMLElement).scrollLeft+=e.deltaY}}">
