@@ -5,7 +5,7 @@ import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {Bell,ChevronUp,LayoutGrid,Monitor,PanelBottomClose,Search,Settings,SlidersHorizontal} from 'lucide-vue-next'
 import ProgramIcon from './ProgramIcon.vue'
 import {launchProgram} from './programs'
-import {dockMenu,dockLabel,useDockTasks,useThumbnails,type DockItem} from './dockTasks'
+import {dockMenu,dockLabel,useDockTasks,useThumbnails,useAppNotifications,type DockItem} from './dockTasks'
 import TrayPanel from './TrayPanel.vue'
 
 const pins=ref<string[]>([]),enabled=ref(false),error=ref('')
@@ -15,6 +15,13 @@ let timeout=0
 function report(e:unknown){error.value=String(e);clearTimeout(timeout);timeout=window.setTimeout(()=>error.value='',3500)}
 const {items,icons,activate,toggle}=useDockTasks(()=>enabled.value,()=>pins.value,report)
 const {preview,clear}=useThumbnails()
+const {forItem:notificationsFor}=useAppNotifications()
+function hoverLabel(item:DockItem){
+  const base=dockLabel(item)
+  const notes=notificationsFor(item).slice(0,3)
+  if(!notes.length)return base
+  return `${base}\n${notes.map(note=>`${note.title}${note.body?`：${note.body}`:''}`).join('\n')}`
+}
 const utilities=[['show-desktop','显示桌面',Monitor],['settings','XStar 设置',Settings],['restore','恢复 Windows 任务栏',PanelBottomClose]] as const
 function action(action:string){void invoke('bar_action',{action}).catch(report)}
 function focusDock(){void invoke('dock_focus').catch(()=>{})}
@@ -46,7 +53,7 @@ onUnmounted(()=>{clearTimeout(timeout);stops.forEach(stop=>stop())})
     <button class="start" aria-label="开始" title="开始" @click="action('start')"><LayoutGrid/></button>
     <button aria-label="全局搜索" title="全局搜索" @click="action('search')"><Search/></button>
     <div class="pinned" @contextmenu.prevent="dockMenu().catch(report)" @wheel="e=>{(e.currentTarget as HTMLElement).scrollLeft+=e.deltaY}">
-      <button v-for="item in items" :key="item.key" :title="dockLabel(item)" :aria-label="dockLabel(item)" class="dock-item" :class="{running:item.windows.length,foreground:item.windows.some(t=>t.active)}" @contextmenu.stop.prevent="clear();dockMenu(item).catch(report)" @click="click(item)" @mouseenter="preview($event,item.windows[0])" @mouseleave="clear">
+      <button v-for="item in items" :key="item.key" :title="hoverLabel(item)" :aria-label="dockLabel(item)" class="dock-item" :class="{running:item.windows.length,foreground:item.windows.some(t=>t.active),attention:item.windows.some(t=>t.alerting)}" @contextmenu.stop.prevent="clear();dockMenu(item).catch(report)" @click="click(item)" @mouseenter="preview($event,item.windows[0])" @mouseleave="clear">
         <ProgramIcon v-if="item.pinned&&item.id" :id="item.id"/>
         <span v-else class="app native-icon"><img v-if="icons.get(item.key)" :src="icons.get(item.key)" alt=""><Monitor v-else/></span>
         <span v-if="item.windows.length>1" class="window-count">{{item.windows.length}}</span>

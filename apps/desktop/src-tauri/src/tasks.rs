@@ -13,6 +13,7 @@ pub struct Task {
     title: String,
     minimized: bool,
     active: bool,
+    alerting: bool,
 }
 
 pub(crate) fn check_dock(host: &Host) -> R {
@@ -235,6 +236,7 @@ pub(crate) mod win {
                 title,
                 minimized: IsIconic(w) != 0,
                 active: GetForegroundWindow() == w,
+                alerting: GetForegroundWindow() != w && crate::attention::is_alerting(w as usize),
             });
         }
         1
@@ -287,6 +289,7 @@ pub(crate) mod win {
                 return Err("Windows 未允许切换到该窗口".into());
             }
         }
+        crate::attention::clear(hwnd);
         Ok(())
     }
 

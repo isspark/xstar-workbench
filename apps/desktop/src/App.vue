@@ -6,13 +6,11 @@ import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,He
 import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
-import {ChevronUp,Bell,SlidersHorizontal} from 'lucide-vue-next'
-import TrayPanel from './TrayPanel.vue'
 import {usePageWindow} from './pageWindow'
 import ResourceChart from './ResourceChart.vue'
 import DesktopFiles from './DesktopFiles.vue'
 import {useResident} from './resident'
-import {apps,useDockTasks,useThumbnails,dockLabel,dockMenu,setPin,type DockItem,type Task} from './dockTasks'
+import {apps,useDockTasks,useThumbnails,useAppNotifications,dockLabel,dockMenu,setPin,type DockItem,type Task} from './dockTasks'
 import StartMenu from './StartMenu.vue'
 import GroupManager from './GroupManager.vue'
 import ProgramIcon from './ProgramIcon.vue'
@@ -22,7 +20,7 @@ import {applyTodoRoute} from './todo'
 import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
 
 // Shared classic scripts own the canvas and workshop; Vue owns the live widgets.
-declare function initStudio(active:unknown, persist:(theme:unknown)=>Promise<void>,done?:(applied:boolean)=>void):void
+declare function initStudio(active:unknown, persist:(theme:unknown)=>Promise<void>,done?:(applied:boolean,keepOpen?:boolean)=>void):void
 declare function updateStudioTheme(active:unknown,broadcast?:boolean):void
 declare function leave(apply:boolean):void
 declare function studio(tab?:number):void
@@ -90,6 +88,13 @@ let studioNext:{page:Page;index:string}|undefined
 let studioClose=false
 const listeners:UnlistenFn[]=[]
 const {preview,clear}=useThumbnails()
+const {forItem:notificationsFor}=useAppNotifications()
+function dockHoverLabel(item:DockItem){
+  const base=dockLabel(item)
+  const notes=notificationsFor(item).slice(0,3)
+  if(!notes.length)return base
+  return `${base}\n${notes.map(note=>`${note.title}${note.body?`：${note.body}`:''}`).join('\n')}`
+}
 const keysEnabled=ref(localStorage.getItem('xstar-hotkeys')!=='off')
 async function toggleKeys(enabled:boolean){
   shortcuts.value=await invoke<string[]>('hotkeys',{enabled})
@@ -111,7 +116,6 @@ watch(pins,rows=>{if(!dockOrder.value||dockOrder.value.some(id=>!rows.includes(i
 const dockState=useDockTasks(()=>active('dock')&&(!isPanel||panelOpen.value&&['windows','launcher'].includes(page.value)),dockPins,report)
 const {items,icons,choices,chosen,selected,activate,toggle}=dockState
 const dockItems=items
-const dockPopup=ref(false)
 let dockDrag:{start:number;base:number;edge:number}|undefined
 function startDockDrag(e:PointerEvent){
   if(e.button!==0||!e.isPrimary)return
@@ -196,7 +200,7 @@ function openAction(action:string){
   if(action==='start'){toggleLauncher();return}
   if(!available())return
   if(isPanel&&modal.value?.open&&action==='settings'&&page.value==='settings')return
-  if(action==='dock-style')openStudio(4)
+  if(action==='dock-style')openStudio(3)
   else if(action==='dock'||action==='dock-add')openPage('group',action)
   else openPage(action==='settings'?'settings':'launcher')
 }
@@ -300,9 +304,10 @@ function openStudio(tab=0){
   if(!isPanel){requestPage('studio',String(tab));return}
   void showStudio(tab).catch(report)
 }
-function finishStudio(applied:boolean){
-  editing.value=false
+function finishStudio(applied:boolean,keepOpen=false){
   if(applied)channel.postMessage({themeChanged:true})
+  if(keepOpen)return
+  editing.value=false
   const next=studioNext??studioReturn,close=studioClose
   studioNext=undefined;studioClose=false
   studioReturn={page:'launcher',index:''}
@@ -321,7 +326,7 @@ async function showStudio(tab:number){
   const mount=studioMount.value,workshop=document.getElementById('workshop')
   if(mount&&workshop&&workshop.parentElement!==mount)mount.appendChild(workshop)
   if(!studioReady){
-    initStudio(cfg.theme,value=>invoke('apply_theme',{theme:value}),applied=>finishStudio(applied))
+    initStudio(cfg.theme,value=>invoke('apply_theme',{theme:value}),(applied,keepOpen)=>finishStudio(applied,keepOpen))
     studioReady=true
   }else updateStudioTheme(cfg.theme)
   studio(tab)
@@ -602,8 +607,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     <template v-if="items.length"><em></em><div class="pinned" @wheel="scrollDock">
       <template v-for="(item,i) in dockItems" :key="item.key">
         <em v-if="!item.pinned && dockItems[i-1]?.pinned" aria-hidden="true"></em>
-         <button class="dock-item" :data-dock-key="item.pinned?item.key:undefined" :class="{running:item.windows.length,foreground:item.windows.some(w=>w.active),dragging:reorder?.key===item.key}" :aria-grabbed="reorder?.key===item.key"
-          :title="dockLabel(item)" :aria-label="dockLabel(item)" :aria-haspopup="item.windows.length>1?'dialog':undefined" @pointerdown.stop="beginDockReorder($event,item)" @mouseenter="preview($event,item.windows[0])" @mouseleave="clear" @click="clickDock(item)" @contextmenu.prevent.stop="menu(item)">
+         <button class="dock-item" :data-dock-key="item.pinned?item.key:undefined" :class="{running:item.windows.length,foreground:item.windows.some(w=>w.active),attention:item.windows.some(w=>w.alerting),dragging:reorder?.key===item.key}" :aria-grabbed="reorder?.key===item.key"
+          :title="dockHoverLabel(item)" :aria-label="dockLabel(item)" :aria-haspopup="item.windows.length>1?'dialog':undefined" @pointerdown.stop="beginDockReorder($event,item)" @mouseenter="preview($event,item.windows[0])" @mouseleave="clear" @click="clickDock(item)" @contextmenu.prevent.stop="menu(item)">
           <ProgramIcon v-if="item.pinned&&item.id" :id="item.id"/>
           <span v-else class="app native-icon">
             <img v-if="icons.get(item.key)" :src="icons.get(item.key)" alt="" draggable="false">
@@ -614,16 +619,6 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         </button>
       </template>
     </div></template>
-    <em></em>
-    <div class="dock-system" role="group" aria-label="系统托盘" @pointerdown.stop>
-      <button title="系统区" aria-label="打开系统区" :aria-expanded="dockPopup" @click="dockPopup=!dockPopup"><ChevronUp/></button>
-      <div v-if="dockPopup" class="dock-system-popup" role="menu" @click.stop>
-        <TrayPanel compact/>
-        <button role="menuitem" @click="systemPanel('quick')"><SlidersHorizontal/>快速设置</button>
-        <button role="menuitem" @click="systemPanel('notifications')"><Bell/>通知中心与日历</button>
-        <button role="menuitem" @click="systemPanel('tray-settings')"><Settings/>系统图标与任务栏</button>
-      </div>
-    </div>
   </footer>
    <button v-else-if="!barEnabled&&!desktopDockWindow" class="fallback" data-action="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @click="toggleLauncher" v-html="brand"></button>
   </template>
@@ -651,7 +646,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
           <p v-if="safeMode" class="shell-note">安全模式 · 应用和文件搜索已暂停</p>
         </template>
         <template v-else-if="page==='group'">
-          <GroupManager v-if="panelOpen" :key="group" :initial="group" :cards="cards" :pins="pins" :can-edit="active('apps')" :dock="active('dock')" :busy="busy" :save="saveLayout" @customize="openStudio(4)" @plugins="openPage('plugins')" @done="closeShell"/>
+          <GroupManager v-if="panelOpen" :key="group" :initial="group" :cards="cards" :pins="pins" :can-edit="active('apps')" :dock="active('dock')" :busy="busy" :save="saveLayout" @customize="openStudio(3)" @plugins="openPage('plugins')" @done="closeShell"/>
         </template>
         <div v-else-if="page==='windows'" class="panel-content">
           <small>{{chosen?.name}} · {{choices.length}} 个窗口</small>

@@ -10,4 +10,4 @@ for(const file of ['ui.css','shared.js','studio.css','studio.js','walls.js','sky
   copyFileSync(`prototype/${file}`,`${assets}/${file}`)
 copyFileSync('apps/desktop/src/studio-host.js',`${assets}/studio-host.js`)
 cpSync('prototype/assets',`${assets}/assets`,{recursive:true})
-export default defineConfig({root:'apps/desktop',publicDir:assets,plugins:[vue()],server:{port:5173,strictPort:true},build:{outDir:resolve('dist'),emptyOutDir:true,rollupOptions:{input:[resolve('apps/desktop/index.html'),resolve('apps/desktop/bar.html'),resolve('apps/desktop/dock.html'),resolve('apps/desktop/dock-tray.html')]}}})
+export default defineConfig({root:'apps/desktop',publicDir:assets,plugins:[vue()],server:{port:5173,strictPort:true},build:{outDir:resolve('dist'),emptyOutDir:true,rollupOptions:{input:[resolve('apps/desktop/index.html'),resolve('apps/desktop/bar.html'),resolve('apps/desktop/dock.html'),resolve('apps/desktop/dock-tray.html'),resolve('apps/desktop/dock-popup.html'),resolve('apps/desktop/notification-dock.html'),resolve('apps/desktop/notification-panel.html')]}}})

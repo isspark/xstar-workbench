@@ -40,7 +40,7 @@ async function run(action:'quick'|'notifications'|'tray-settings'){
 </template>
 
 <style>
-.dock-tray-root{--accent:#b9a8ff;--ink:#f3f4ff;position:relative;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:100%;height:100%;padding:14px;border:1px solid #ffffff22;border-radius:18px;background:linear-gradient(165deg,#1d213af7 0%,#171a30f7 52%,#111427fa 100%);color:#f3f4ff;box-shadow:0 20px 54px #0000009c,inset 0 1px 0 #ffffff16;backdrop-filter:blur(28px) saturate(130%);font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;overflow:hidden}
+.dock-tray-root{--accent:#b9a8ff;--ink:#f3f4ff;position:relative;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:100%;height:100%;padding:14px;border:1px solid #ffffff22;border-radius:18px;background:linear-gradient(165deg,#1d213af7 0%,#171a30f7 52%,#111427fa 100%);color:#f3f4ff;box-shadow:inset 0 0 18px #04061a80,inset 0 1px 0 #ffffff16;backdrop-filter:blur(28px) saturate(130%);font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;overflow:hidden}
 .dock-tray-root *{box-sizing:border-box}
 .dock-tray-root .tray-panel{width:100%;max-width:none;min-height:0;flex:none;gap:10px;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;backdrop-filter:none}
 .dock-tray-root .tray-panel .tray-icon-grid{max-height:202px;overflow-x:hidden;overflow-y:auto;gap:6px;padding:0 2px 0 0;scrollbar-width:thin;scrollbar-color:#ffffff2d transparent}

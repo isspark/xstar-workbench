@@ -65,7 +65,6 @@ const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.e
         <div class="pref-label">个性化</div>
         <div class="pref-box">
           <button @click="emit('studio',0)"><Palette/>主题工坊<ChevronRight/></button>
-          <button @click="emit('studio',1)"><LayoutDashboard/>卡片布局与大小<ChevronRight/></button>
           <button @click="emit('quiet')"><component :is="quiet?Eye:EyeOff"/>{{quiet?'显示':'隐藏'}}桌面组件<ChevronRight/></button>
         </div>
       </template>
@@ -73,7 +72,8 @@ const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.e
         <div class="pref-box">
           <button :disabled="!dock" @click="emit('page','group','dock')"><Layers/>管理 Dock 固定应用<ChevronRight/></button>
           <button :disabled="!dock" @click="emit('page','group','dock-add')"><LayoutDashboard/>从应用列表添加<ChevronRight/></button>
-          <button @click="emit('studio',4)"><PanelBottom/>Dock 外观与位置<ChevronRight/></button>
+          <button @click="emit('studio',3)"><PanelBottom/>桌面 Dock 外观<ChevronRight/></button>
+          <button @click="emit('studio',4)"><Layers/>托盘 Dock 外观<ChevronRight/></button>
            <button role="switch" :aria-checked="bar" :disabled="busy||!dock" @click="emit('bar')">XStar 任务栏<i class="switch-track"/></button>
            <button role="switch" :aria-checked="dockTop" :disabled="busy||!dock" @click="emit('dockTop')">Dock 置顶显示<i class="switch-track"/></button>
         </div>

@@ -55,9 +55,17 @@ function initStudio(active, persist, done) {
     saving = true
     workshop.inert = stage.inert = true
     try {
-      await persist(checked(draft))
-      exit(true)
-      done?.(true)
+      const applied = checked(draft)
+      await persist(applied)
+      // Applying should keep the appearance window where it is. Make the
+      // persisted theme the new baseline so later cancel/undo cannot revert it.
+      const baseline = structuredClone(applied)
+      s.theme = baseline
+      draft = structuredClone(baseline)
+      undo = []; redo = []; before = null
+      draw()
+      done?.(true, true)
+      toast('主题已应用')
     } catch (error) { toast(String(error)) }
     finally { saving = workshop.inert = stage.inert = false }
   }

@@ -1,13 +1,84 @@
 import {invoke} from '@tauri-apps/api/core'
+import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {computed, onUnmounted, reactive, ref, shallowRef, watch} from 'vue'
 import {apps,catalog,installed,loadIcons,programName,refreshPortable,refreshPrograms,resolvePin,launchProgram} from './programs'
 export {apps}
 
 export type Task = {
   hwnd:number; pid:number; app:string; title:string; minimized:boolean; active:boolean
+  alerting?:boolean
   target?:string;model?:string
 }
 export type DockItem = {key:string;id?:string;name:string; pinned:boolean; windows:Task[]}
+export type AppNotification={id:string;source:'balloon'|'toast'|string;app:string;app_id:string;title:string;body:string;icon:string;level:string;created:number;silent:boolean}
+
+function appTerms(value:string){
+  const lower=(value||'').toLowerCase().trim()
+  if(!lower)return [] as string[]
+  const terms=new Set<string>([lower])
+  const file=lower.split(/[\\/]/).pop()||''
+  if(file){
+    terms.add(file)
+    const stem=file.replace(/\.exe$/,'')
+    if(stem)terms.add(stem)
+  }
+  return [...terms].filter(term=>term.length>=2)
+}
+
+export function notificationMatches(item:DockItem,note:AppNotification){
+  if(!note)return false
+  const itemTerms=new Set<string>()
+  for(const value of [item.name,item.id??'',item.key.replace(/^app:/,'')])for(const term of appTerms(value))itemTerms.add(term)
+  for(const task of item.windows){
+    for(const value of [task.app,task.target??'',task.model??''])for(const term of appTerms(value))itemTerms.add(term)
+  }
+  const noteTerms=[...appTerms(note.app),...appTerms(note.app_id)]
+  return noteTerms.some(noteTerm=>[...itemTerms].some(itemTerm=>itemTerm===noteTerm||(itemTerm.length>=3&&noteTerm.length>=3&&(itemTerm.includes(noteTerm)||noteTerm.includes(itemTerm)))))
+}
+
+/**
+ * Shared, live view of notifications captured by the tray/toast host. Used by
+ * the Dock to show an application's message list underneath a hovered or
+ * flashing button, mirroring the native taskbar/tray tooltip.
+ */
+export function useAppNotifications(){
+  const notifications=ref<AppNotification[]>([])
+  let stops:UnlistenFn[]=[]
+  let disposed=false
+  const dedupe=(list:AppNotification[])=>{
+    const seen=new Set<string>()
+    return list.filter(item=>{
+      if(!item?.id||seen.has(item.id))return false
+      seen.add(item.id)
+      return true
+    }).slice(0,100)
+  }
+  void (async()=>{
+    try{
+      const snap=await invoke<{items?:AppNotification[]}>('notification_snapshot')
+      if(!disposed&&snap&&Array.isArray(snap.items))notifications.value=dedupe(snap.items)
+    }catch{/* Notification capture can be off; the list simply stays empty. */}
+    if(disposed)return
+    try{
+      stops.push(await listen<AppNotification>('notification-added',event=>{
+        const item=event.payload
+        if(!item?.id||notifications.value.some(row=>row.id===item.id))return
+        notifications.value=[item,...notifications.value].slice(0,100)
+      }))
+      stops.push(await listen<{id:string}>('notification-removed',event=>{
+        const id=event.payload?.id
+        if(id)notifications.value=notifications.value.filter(row=>row.id!==id)
+      }))
+      stops.push(await listen('notification-cleared',()=>{notifications.value=[]}))
+    }catch{/* Keep the snapshot if listeners are unavailable. */}
+    if(disposed){stops.forEach(stop=>stop());stops=[]}
+  })()
+  onUnmounted(()=>{disposed=true;stops.forEach(stop=>stop());stops=[]})
+  function forItem(item:DockItem){
+    return notifications.value.filter(note=>notificationMatches(item,note))
+  }
+  return {notifications,forItem}
+}
 
 export function useThumbnails(){
   let timer=0,visible=false
@@ -126,19 +197,33 @@ export function useDockTasks(enabled:()=>boolean, pins:()=>string[], report:(e:u
   const chosen=computed(()=>items.value.find(i=>i.key===selected.value))
   const choices=computed(()=>chosen.value?.windows??[])
   let timer=0, generation=0, failed=false
-  const pending=new Set<string>()
+  const pending=new Map<string,Promise<void>>()
+  let firstUpdateDone=false
+  let resolveReady:(()=>void)|undefined
+  const ready=new Promise<void>(resolve=>{resolveReady=resolve})
+  let attentionTimer=0,attentionStop:UnlistenFn|undefined,disposed=false
+  listen('dock-attention',()=>{
+    if(disposed||!enabled())return
+    clearTimeout(attentionTimer)
+    attentionTimer=window.setTimeout(()=>{if(!disposed&&enabled())void update(generation)},120)
+  }).then(stop=>{if(disposed)stop();else attentionStop=stop}).catch(()=>{})
   type WindowOperation={active:boolean;tail:Promise<void>}
   const windowOperations=new Map<number,WindowOperation>()
   const optimisticActive=new Map<number,boolean>()
-  async function loadIcon(item:DockItem){
+  function loadIcon(item:DockItem){
     const {key:name,windows:[task]}=item
-    if(!task||icons.has(name)||pending.has(name))return
-    pending.add(name)
-    try{
-      const icon=await invoke<string|null>('dock_icon',{hwnd:task.hwnd,pid:task.pid})
-      if(items.value.some(i=>i.key===name))icons.set(name,icon??'')
-    }catch{ /* Keep the application fallback if the window vanished. */ }
-    finally{pending.delete(name)}
+    if(!task||icons.has(name))return Promise.resolve()
+    const running=pending.get(name)
+    if(running)return running
+    const request=(async()=>{
+      try{
+        const icon=await invoke<string|null>('dock_icon',{hwnd:task.hwnd,pid:task.pid})
+        if(items.value.some(i=>i.key===name))icons.set(name,icon??'')
+      }catch{ /* Keep the application fallback if the window vanished. */ }
+      finally{pending.delete(name)}
+    })()
+    pending.set(name,request)
+    return request
   }
   async function update(id:number){
     try{
@@ -157,10 +242,15 @@ export function useDockTasks(enabled:()=>boolean, pins:()=>string[], report:(e:u
        tasks.value=visible
       const open=new Set(items.value.map(i=>i.key))
       for(const name of icons.keys())if(!open.has(name))icons.delete(name)
-      for(const item of items.value)if(!item.pinned)void loadIcon(item)
+      const loads=items.value.filter(item=>!item.pinned).map(item=>loadIcon(item))
+      // The Dock waits for this first pass so startup never paints letter
+      // avatars before the real window icons arrive.
+      if(!firstUpdateDone)await Promise.allSettled(loads)
+      else for(const load of loads)void load
     }catch(e){
       if(id===generation&&!failed){failed=true; report(e)}
    }finally{
+       if(!firstUpdateDone&&id===generation){firstUpdateDone=true;resolveReady?.()}
        if(id===generation)timer=window.setTimeout(()=>update(id),1500)
     }
   }
@@ -178,7 +268,7 @@ export function useDockTasks(enabled:()=>boolean, pins:()=>string[], report:(e:u
   }
   watch(enabled,restart,{immediate:true})
   document.addEventListener('visibilitychange',restart)
-  onUnmounted(()=>{stop();document.removeEventListener('visibilitychange',restart)})
+  onUnmounted(()=>{disposed=true;clearTimeout(attentionTimer);attentionStop?.();stop();document.removeEventListener('visibilitychange',restart)})
   async function activate(task:Task){
     return enqueueWindowOperation(task,'activate')
   }
@@ -212,5 +302,5 @@ export function useDockTasks(enabled:()=>boolean, pins:()=>string[], report:(e:u
       if(windowOperations.get(task.hwnd)===operation&&operation.tail===run)windowOperations.delete(task.hwnd)
     }
   }
-  return {items,icons,choices,chosen,selected,activate,toggle}
+  return {items,icons,choices,chosen,selected,activate,toggle,ready}
 }

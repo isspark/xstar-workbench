@@ -130,13 +130,19 @@ h4{display:flex;align-items:center;justify-content:space-between;margin:22px 0 1
 .editing:is([data-layout='0'],[data-layout='1']) #desk :is(.left,.right){grid-row:1}
 .editing[data-layout='1'] #desk .left{grid-column:3}.editing[data-layout='2'] #desk main{grid-template-columns:repeat(4,1fr);align-items:end;display:grid;gap:12px}.editing[data-layout='2'] #desk :is(.left,.right){display:contents}.editing[data-layout='2'] #desk section{grid-row:2}.editing[data-layout='2'] #desk .grid{grid-template-columns:repeat(3,1fr)}
 #desk section{border-width:var(--stroke,1px)}
+body.components-clear #desk section,
+body.components-clear #desk .todo-app .todo-widget.glass{background:transparent!important;box-shadow:none!important;backdrop-filter:none!important}
+body.components-clear #desk h3{background:transparent!important}
 body #desk main [data-index].placed{position:fixed!important;margin:0!important;max-width:100%;max-height:100%;z-index:2;grid-area:auto!important}
 body #desk main #clock.placed{position:fixed!important;margin:0;grid-area:auto;white-space:nowrap}
 .editing #screen.moving [data-index] .card-grip{pointer-events:auto;cursor:nwse-resize}
 #workshop .widget-list button{white-space:normal;overflow-wrap:anywhere}
 .widget-list+.picks{margin-top:12px}
 .wall-queue{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:10px}.wall-item{display:flex;align-items:center;gap:7px;min-width:0;border:1px solid var(--hair);background:#ffffff08;padding:5px;border-radius:9px}.wall-item img{width:42px;height:30px;object-fit:cover;border-radius:5px;flex:none}.wall-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:12px}.wall-item button{padding:4px;flex:none}.wall-item button svg{width:14px;height:14px}
-body #desk footer{--panel:color-mix(in srgb,var(--base) var(--dock-opacity),transparent);--size:var(--dock-size);--along:calc(var(--dock-offset-pct) + var(--dock-inset) * (1 - 2 * var(--dock-fraction,.5)));gap:var(--dock-gap);max-width:calc(100% - 2 * var(--dock-inset));max-height:calc(100% - 2 * var(--dock-inset));padding:clamp(5px,calc(var(--size) * .24),18px)}
+body #desk footer{--panel:color-mix(in srgb,var(--base) var(--dock-opacity),transparent);--line:color-mix(in srgb,var(--accent) var(--dock-border,var(--edge)),transparent);--effect:inset 0 0 18px color-mix(in srgb,#030413 var(--dock-shadow,var(--shade)),transparent),inset 0 1px 0 #ffffff14;--size:var(--dock-size);--along:calc(var(--dock-offset-pct) + var(--dock-inset) * (1 - 2 * var(--dock-fraction,.5)));gap:var(--dock-gap);max-width:calc(100% - 2 * var(--dock-inset));max-height:calc(100% - 2 * var(--dock-inset));padding:clamp(5px,calc(var(--size) * .24),18px);backdrop-filter:blur(var(--dock-blur,var(--blur))) saturate(130%)}
+body #desk footer.clear{background:transparent!important;box-shadow:none!important;backdrop-filter:none!important}
+body[data-style='2'] #desk footer{--line:color-mix(in srgb,#1f2940 var(--dock-border,var(--edge)),transparent)}
+body[data-style='3'] #desk footer{--effect:inset 0 0 18px color-mix(in srgb,var(--accent) var(--dock-shadow,var(--shade)),transparent),inset 0 0 21px #ff42ba24}
 body #desk footer .pinned{gap:var(--dock-gap)}
 body #desk footer .launcher{width:calc(var(--size) + 8px);height:calc(var(--size) + 8px)}
 body #desk footer .logo{width:var(--size);height:var(--size)}

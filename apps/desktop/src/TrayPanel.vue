@@ -2,30 +2,53 @@
 import {onMounted,onUnmounted,ref} from 'vue'
 import {RefreshCw,SlidersHorizontal} from 'lucide-vue-next'
 import {invoke} from '@tauri-apps/api/core'
+import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 
 const props=defineProps<{compact?:boolean}>()
 const emit=defineEmits<{ready:[];activated:[]}>()
-type TrayItem={id:string;name:string;detail:string;available:boolean;icon:string}
+type TrayItem={id:string;name:string;detail:string;available:boolean;icon:string;blank?:boolean;hidden?:boolean;pinned?:boolean}
 const items=ref<TrayItem[]>([]),loading=ref(false),error=ref('')
-let timer=0
+const host=ref(false)
+let timer=0,changeTimer=0,unlisten:UnlistenFn|undefined,disposed=false
 async function refresh(){
   if(loading.value)return
   loading.value=true;error.value=''
   try{
     const timeout=new Promise<never>((_,reject)=>window.setTimeout(()=>reject(new Error('读取托盘图标超时，请稍后重试')),5000))
-    items.value=await Promise.race([invoke<TrayItem[]>('tray_items'),timeout])
+    if(host.value){
+      items.value=await Promise.race([invoke<TrayItem[]>('tray_snapshot'),timeout])
+    }else{
+      try{
+        items.value=await Promise.race([invoke<TrayItem[]>('tray_snapshot'),timeout])
+        host.value=true
+      }catch{
+        // Safe mode or the dock host is switched off: fall back to Explorer.
+        items.value=await Promise.race([invoke<TrayItem[]>('tray_items'),timeout])
+      }
+    }
   }
   catch(e){error.value=String(e)}
   finally{loading.value=false}
   emit('ready')
 }
+function scheduleRefresh(){
+  window.clearTimeout(changeTimer)
+  changeTimer=window.setTimeout(()=>{void refresh()},80)
+}
 async function open(item:TrayItem){
-  if(!item.available)return
-  try{await invoke('tray_activate',{id:item.id});emit('activated')}
+  if(!item.available&&!host.value)return
+  try{
+    if(host.value)await invoke('tray_click',{id:item.id,button:'left'})
+    else await invoke('tray_activate',{id:item.id})
+    emit('activated')
+  }
   catch(e){error.value=String(e)}
 }
-onMounted(()=>{refresh();timer=window.setInterval(refresh,5000)})
-onUnmounted(()=>clearInterval(timer))
+onMounted(()=>{
+  refresh();timer=window.setInterval(refresh,5000)
+  listen('tray-changed',scheduleRefresh).then(stop=>{if(disposed)stop();else unlisten=stop}).catch(()=>{})
+})
+onUnmounted(()=>{disposed=true;clearInterval(timer);clearTimeout(changeTimer);unlisten?.()})
 </script>
 
 <template>
@@ -33,7 +56,7 @@ onUnmounted(()=>clearInterval(timer))
     <header class="tray-panel-head">
       <div class="tray-panel-title">
         <span class="tray-panel-mark"><SlidersHorizontal/></span>
-        <div><h3>系统区</h3><p>{{items.length}} 个隐藏图标</p></div>
+        <div><h3>系统区</h3><p>{{host?`${items.length} 个后台托盘应用`:`${items.length} 个隐藏图标`}}</p></div>
       </div>
       <button class="tray-refresh" type="button" :disabled="loading" aria-label="刷新隐藏图标" title="刷新隐藏图标" @click="refresh"><RefreshCw :class="{spinning:loading}"/></button>
     </header>
@@ -41,8 +64,9 @@ onUnmounted(()=>clearInterval(timer))
     <div v-if="loading&&!items.length" class="tray-panel-empty">正在读取隐藏图标…</div>
     <div v-else-if="!items.length&&!error" class="tray-panel-empty">当前没有隐藏的托盘图标</div>
     <div v-else class="tray-icon-grid" role="list">
-      <button v-for="item in items" :key="item.id" type="button" class="tray-icon-item" :class="{disabled:!item.available}" :disabled="!item.available" :title="item.name||item.detail" :aria-label="item.name||item.detail" role="listitem" @click="open(item)">
-        <img :src="item.icon" :alt="item.name||'托盘图标'" draggable="false">
+      <button v-for="item in items" :key="item.id" type="button" class="tray-icon-item" :class="{disabled:!item.available&&!host,vanish:item.blank}" :disabled="!item.available&&!host" :title="item.name||item.detail" :aria-label="item.name||item.detail" role="listitem" @click="open(item)" @contextmenu.prevent.stop="host&&invoke('tray_click',{id:item.id,button:'right'}).catch(()=>{})">
+        <img v-if="item.icon" :src="item.icon" :class="{blank:item.blank}" :alt="item.name||'托盘图标'" draggable="false">
+        <span v-else class="tray-initial">{{(item.name||'?').slice(0,1).toUpperCase()}}</span>
       </button>
     </div>
     <footer v-if="!props.compact">仅显示当前运行中的隐藏托盘图标</footer>
@@ -70,7 +94,9 @@ onUnmounted(()=>clearInterval(timer))
 .tray-icon-item{display:grid;place-items:center;width:100%;aspect-ratio:1;min-width:0;min-height:0;padding:13px;border:1px solid transparent;border-radius:13px;background:transparent;color:inherit;cursor:pointer;transition:background .16s,border-color .16s,transform .16s}
 .tray-icon-item:hover:not(:disabled){border-color:color-mix(in srgb,var(--accent,#b9a8ff) 28%,transparent);background:color-mix(in srgb,var(--accent,#b9a8ff) 12%,transparent);transform:translateY(-1px)}
 .tray-icon-item:active:not(:disabled){transform:scale(.94)}
-.tray-icon-item img{display:block;width:100%;height:100%;max-width:32px;max-height:32px;object-fit:contain;image-rendering:auto;filter:drop-shadow(0 2px 4px #0006);-webkit-user-drag:none}
+.tray-icon-item img{display:block;width:100%;height:100%;max-width:32px;max-height:32px;object-fit:contain;image-rendering:auto;filter:drop-shadow(0 2px 4px #0006);-webkit-user-drag:none;transition:opacity .06s linear}
+.tray-icon-item img.blank{opacity:0}
+.tray-icon-item .tray-initial{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;background:linear-gradient(135deg,var(--accent,#b9a8ff),#8b7cf6);color:#161629;font-weight:650;font-size:12px}
 .tray-icon-item.disabled{opacity:.4;cursor:default}
 .tray-panel-empty{padding:24px 10px;color:var(--muted,#aeb2ca);font-size:12px;text-align:center}
 .tray-panel-error{margin:0;padding:8px 10px;border:1px solid #f48a9a55;border-radius:10px;background:#f48a9a10;color:#ffb3bf;font-size:11px;line-height:1.4}

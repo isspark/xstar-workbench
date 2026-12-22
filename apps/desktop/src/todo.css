@@ -5,18 +5,18 @@
   --glass: rgba(23,26,58,.62);
   --glass-2: color-mix(in srgb, currentColor 5.5%, transparent);
   --glass-3: color-mix(in srgb, currentColor 8.5%, transparent);
-  --line: color-mix(in srgb, currentColor 11%, transparent);
-  --line-strong: color-mix(in srgb, currentColor 20%, transparent);
+  --todo-line: color-mix(in srgb, currentColor 11%, transparent);
+  --todo-line-strong: color-mix(in srgb, currentColor 20%, transparent);
   --danger: #fb7185;
   --warn: #fbbf24;
   --ok: #34d399;
-  --radius: 22px;
   --todo-accent: var(--org-accent, var(--accent, #818cf8));
   --todo-solid: #1b1f3d;
   --todo-pop: #1b1f3d;
   --todo-ink-on-tint: #ffffff;
-  --todo-accent-ink: #dbe3ff;
-  --todo-accent-ink-strong: #c7d2ff;
+  --todo-accent-ink: color-mix(in srgb, var(--todo-accent, #818cf8) 22%, white);
+  --todo-accent-ink-strong: color-mix(in srgb, var(--todo-accent, #818cf8) 40%, white);
+  --todo-accent-strong: color-mix(in srgb, var(--todo-accent, #818cf8) 48%, #14162e);
   --todo-danger-ink: #fecdd3;
   --todo-warn-ink: #fde68a;
   --todo-info-ink: #bae6fd;
@@ -45,27 +45,30 @@
   --todo-pop-border: rgba(255,255,255,.16);
   --todo-pop-shadow: 0 20px 52px rgba(2,4,18,.58);
   --todo-pop-hover: rgba(255,255,255,.075);
-  --todo-pop-active: rgba(129,140,248,.22);
-  --todo-pop-active-border: rgba(129,140,248,.5);
+  --todo-pop-active: color-mix(in srgb, var(--todo-accent, #818cf8) 22%, transparent);
+  --todo-pop-active-border: color-mix(in srgb, var(--todo-accent, #818cf8) 50%, transparent);
   --todo-pop-divider: rgba(255,255,255,.09);
   --todo-pop-empty: rgba(226,232,255,.5);
   --todo-cal-hover: rgba(255,255,255,.08);
   --todo-cal-outside: rgba(226,232,255,.3);
-  --todo-cal-today-bg: rgba(129,140,248,.16);
-  --todo-cal-today-ring: rgba(129,140,248,.62);
-  --todo-cal-today-ink: #c7d2ff;
+  --todo-cal-today-bg: color-mix(in srgb, var(--todo-accent, #818cf8) 16%, transparent);
+  --todo-cal-today-ring: color-mix(in srgb, var(--todo-accent, #818cf8) 62%, transparent);
+  --todo-cal-today-ink: color-mix(in srgb, var(--todo-accent, #818cf8) 40%, white);
   --todo-field-icon: rgba(226,232,255,.72);
-  --todo-field-icon-hover: #dbe3ff;
+  --todo-field-icon-hover: var(--todo-accent-ink);
   color: var(--ink);
-  font: 14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 [data-style='2'] .todo-app{
   --todo-solid: #ffffff;
   --todo-pop: #ffffff;
-  --todo-ink-on-tint: #3e3799;
-  --todo-accent-ink: #4f46c7;
-  --todo-accent-ink-strong: #4f46c7;
+  --todo-ink-on-tint: color-mix(in srgb, var(--todo-accent, #534691) 62%, #14122e);
+  --todo-accent-ink: color-mix(in srgb, var(--todo-accent, #534691) 78%, #14122e);
+  --todo-accent-ink-strong: color-mix(in srgb, var(--todo-accent, #534691) 84%, #14122e);
+  --todo-accent-strong: color-mix(in srgb, var(--todo-accent, #534691) 78%, #14122e);
   --todo-danger-ink: #b91c3c;
   --todo-warn-ink: #8a5a00;
   --todo-info-ink: #0369a1;
@@ -94,17 +97,17 @@
   --todo-pop-border: rgba(31,41,72,.16);
   --todo-pop-shadow: 0 20px 48px rgba(20,28,60,.2);
   --todo-pop-hover: rgba(31,41,72,.055);
-  --todo-pop-active: rgba(79,70,199,.12);
-  --todo-pop-active-border: rgba(79,70,199,.36);
+  --todo-pop-active: color-mix(in srgb, var(--todo-accent, #534691) 12%, transparent);
+  --todo-pop-active-border: color-mix(in srgb, var(--todo-accent, #534691) 36%, transparent);
   --todo-pop-divider: rgba(31,41,72,.1);
   --todo-pop-empty: rgba(31,41,72,.5);
   --todo-cal-hover: rgba(31,41,72,.065);
   --todo-cal-outside: rgba(31,41,72,.32);
-  --todo-cal-today-bg: rgba(79,70,199,.12);
-  --todo-cal-today-ring: rgba(79,70,199,.45);
-  --todo-cal-today-ink: #4f46c7;
+  --todo-cal-today-bg: color-mix(in srgb, var(--todo-accent, #534691) 12%, transparent);
+  --todo-cal-today-ring: color-mix(in srgb, var(--todo-accent, #534691) 45%, transparent);
+  --todo-cal-today-ink: color-mix(in srgb, var(--todo-accent, #534691) 78%, #14122e);
   --todo-field-icon: rgba(31,41,72,.55);
-  --todo-field-icon-hover: #4f46c7;
+  --todo-field-icon-hover: var(--todo-accent-ink);
 }
 .todo-app *{box-sizing:border-box}
 .todo-app :is(h1,h2,h3,h4,p){margin:0}
@@ -148,13 +151,13 @@ body.card-resizing{cursor:nwse-resize}
 #desk .todo-app .todo-widget{min-height:0}
 .todo-app .todo-widget.is-dragging,.todo-app .todo-widget.is-resizing{transition:none;user-select:none}
 .todo-app .todo-widget.is-dragging{box-shadow:0 30px 80px rgba(2,4,20,.65),inset 0 1px rgba(255,255,255,.12);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 55%, transparent)}
-.todo-app .todo-widget.is-resizing{box-shadow:0 24px 60px rgba(2,4,20,.55),inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
+#desk .todo-app .todo-widget.is-resizing{box-shadow:0 24px 60px rgba(2,4,20,.55),inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
 .todo-app .widget-type-list .widget-empty{color:var(--faint)}
 
 /* ============ 完整页面 ============ */
 .todo-app.todo-page{flex:1;min-height:0;display:flex;flex-direction:column;width:100%;color:inherit}
 .todo-app .todo-page-body{padding:20px 24px 0;display:flex;flex-direction:column;min-height:0;flex:1}
-.todo-app .modal{background:var(--todo-modal-bg);color:var(--ink);border:1px solid var(--line-strong)}
+.todo-app .modal{background:var(--todo-modal-bg);color:var(--ink);border:1px solid var(--todo-line-strong)}
 .todo-app .modal-backdrop{pointer-events:auto}
 .todo-app .confirm-backdrop{z-index:95}
 .todo-app select{color:var(--ink);background-color:var(--todo-surface-2)}
@@ -171,21 +174,21 @@ body.card-resizing{cursor:nwse-resize}
 
 .todo-app .glass{
   background:var(--todo-glass-bg);
-  border:1px solid var(--line);border-radius:24px;backdrop-filter:blur(30px) saturate(130%);
+  border:1px solid var(--todo-line);border-radius:var(--radius, 24px);backdrop-filter:blur(30px) saturate(130%);
   box-shadow:var(--todo-glass-shadow);
 }
 .todo-app .btn{
   display:inline-flex;align-items:center;justify-content:center;gap:7px;
-  padding:9px 13px;border-radius:12px;border:1px solid var(--line);
+  padding:9px 13px;border-radius:12px;border:1px solid var(--todo-line);
   background:var(--glass-2);color:var(--ink);font-size:13px;font-weight:500;white-space:nowrap;
   transition:background .16s,border-color .16s,transform .12s,box-shadow .16s;
 }
-.todo-app .btn:hover{background:var(--glass-3);border-color:var(--line-strong)}
+.todo-app .btn:hover{background:var(--glass-3);border-color:var(--todo-line-strong)}
 .todo-app .btn:active{transform:scale(.97)}
 .todo-app .btn svg{width:15px;height:15px}
 .todo-app .btn.primary{
-  background:linear-gradient(135deg,#7f8cff,#6674f5);border-color:var(--todo-hair-4);
-  box-shadow:0 8px 22px rgba(88,101,242,.36);color:#fff;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--todo-accent, #7f8cff) 72%,#14162e),var(--todo-accent-strong));border-color:var(--todo-hair-4);
+  box-shadow:0 8px 22px color-mix(in srgb,var(--todo-accent, #5865f2) 32%,transparent);color:#fff;
 }
 .todo-app .btn.primary:hover{filter:brightness(1.08)}
 .todo-app .btn.ghost{background:var(--todo-surface-0)}
@@ -194,7 +197,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .btn.danger-ghost{color:var(--todo-danger-ink);border-color:rgba(251,113,133,.28);background:rgba(251,113,133,.08)}
 .todo-app .btn.danger-ghost:hover{background:rgba(251,113,133,.16)}
 .todo-app .btn.dashed{width:100%;border-style:dashed;background:transparent;color:var(--muted)}
-.todo-app .btn.dashed:hover{color:var(--ink);border-color:rgba(129,140,248,.55);background:rgba(129,140,248,.08)}
+.todo-app .btn.dashed:hover{color:var(--ink);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 55%, transparent);background:color-mix(in srgb, var(--todo-accent, #818cf8) 8%, transparent)}
 .todo-app .btn.small{padding:6px 10px;font-size:12px;border-radius:10px}
 .todo-app .icon-btn{
   width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--muted);
@@ -205,12 +208,12 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .icon-btn.small svg{width:14px;height:14px}
 .todo-app .icon-btn:disabled{opacity:.3}
 .todo-app input, .todo-app select, .todo-app textarea{
-  background:var(--todo-surface-2);border:1px solid var(--line);border-radius:11px;
+  background:var(--todo-surface-2);border:1px solid var(--todo-line);border-radius:11px;
   padding:9px 11px;color:var(--ink);outline:none;width:100%;margin:0;flex:none;
   transition:border-color .15s,background .15s,box-shadow .15s;
 }
 .todo-app input::placeholder, .todo-app textarea::placeholder{color:var(--faint)}
-.todo-app input:focus, .todo-app select:focus, .todo-app textarea:focus{border-color:rgba(129,140,248,.75);background:var(--todo-surface-3);box-shadow:0 0 0 3px rgba(129,140,248,.14)}
+.todo-app input:focus, .todo-app select:focus, .todo-app textarea:focus{border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 75%, transparent);background:var(--todo-surface-3);box-shadow:0 0 0 3px color-mix(in srgb, var(--todo-accent, #818cf8) 14%, transparent)}
 .todo-app select{cursor:pointer}
 .todo-app textarea{resize:vertical;min-height:86px;line-height:1.55}
 .todo-app input[type="color"]{
@@ -228,12 +231,14 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .proj-dot, .todo-app .status-dot{width:8px;height:8px;border-radius:50%;background:var(--c,var(--todo-accent, #818cf8));flex-shrink:0;box-shadow:0 0 0 3px color-mix(in srgb,var(--c,var(--todo-accent, #818cf8)) 18%,transparent)}
 
 /* ============ 桌面 Todo 卡片（可自由拖动、调整大小） ============ */
+[data-style='1'] #desk .todo-app .widget-title h3{border-bottom:1px dashed var(--accent);padding-bottom:4px}
+[data-style='5'] #desk .todo-app .widget-title .icon-badge{display:none}
 .todo-app .todo-widget{width:100%;flex:none}
 .todo-app .todo-widget.widget-type-list{padding:16px 16px 14px}
 .todo-app .todo-widget.widget-type-board{padding:15px 14px 12px}
 .todo-app .todo-widget.is-dragging, .todo-app .todo-widget.is-resizing{transition:none;user-select:none}
-.todo-app .todo-widget.is-dragging{box-shadow:0 30px 80px rgba(2,4,20,.65),inset 0 1px var(--todo-surface-5);border-color:rgba(129,140,248,.55)}
-.todo-app .todo-widget.is-resizing{box-shadow:0 24px 60px rgba(2,4,20,.55),inset 0 0 0 1px rgba(129,140,248,.45)}
+#desk .todo-app .todo-widget.is-dragging{box-shadow:0 30px 80px rgba(2,4,20,.65),inset 0 1px var(--todo-surface-5);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 55%, transparent)}
+#desk .todo-app .todo-widget.is-resizing{box-shadow:0 24px 60px rgba(2,4,20,.55),inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
 .todo-app .widget-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;cursor:grab;touch-action:none;user-select:none}
 .todo-app .widget-head:active{cursor:grabbing}
 .todo-app .widget-head button{cursor:pointer;touch-action:auto}
@@ -243,7 +248,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .widget-actions .icon-btn svg{width:14px;height:14px}
 .todo-app .widget-title .icon-badge{
   width:18px;height:18px;border-radius:0;display:grid;place-items:center;flex-shrink:0;
-  background:none;border:0;color:var(--accent);
+  background:none;border:0;color:var(--todo-accent, #818cf8);
 }
 .todo-app .widget-title .icon-badge.board{background:none;border:0;color:var(--c,#818cf8)}
 .todo-app .widget-title .icon-badge svg{width:18px;height:18px;stroke-width:1.8}
@@ -315,8 +320,8 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .page-title{display:flex;align-items:center;gap:13px;min-width:0}
 .todo-app .page-icon{
   width:46px;height:46px;border-radius:14px;display:grid;place-items:center;flex-shrink:0;
-  background:linear-gradient(135deg,rgba(129,140,248,.42),rgba(56,189,248,.24));
-  border:1px solid rgba(129,140,248,.4);color:var(--todo-accent-ink);box-shadow:0 8px 22px rgba(60,70,180,.25);
+  background:linear-gradient(135deg,color-mix(in srgb, var(--todo-accent, #818cf8) 42%, transparent),color-mix(in srgb,#38bdf8 24%,transparent));
+  border:1px solid color-mix(in srgb, var(--todo-accent, #818cf8) 40%, transparent);color:var(--todo-accent-ink);box-shadow:0 8px 22px color-mix(in srgb,var(--todo-accent, #818cf8) 25%,transparent);
 }
 .todo-app .page-icon svg{width:22px;height:22px}
 .todo-app .eyebrow{font-size:10.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--faint);font-weight:600}
@@ -327,7 +332,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .view-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}
 .todo-app .segmented{
   display:inline-flex;align-items:center;gap:2px;padding:4px;border-radius:13px;
-  background:var(--todo-surface-1);border:1px solid var(--line);flex-shrink:0;
+  background:var(--todo-surface-1);border:1px solid var(--todo-line);flex-shrink:0;
 }
 .todo-app .segmented button{
   display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9px;
@@ -336,8 +341,8 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .segmented button svg{width:14px;height:14px}
 .todo-app .segmented button:hover{color:var(--ink)}
 .todo-app .segmented button.active{
-  background:rgba(129,140,248,.24);color:var(--todo-accent-ink);
-  box-shadow:inset 0 0 0 1px rgba(129,140,248,.4);
+  background:color-mix(in srgb, var(--todo-accent, #818cf8) 24%, transparent);color:var(--todo-accent-ink);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 40%, transparent);
 }
 .todo-app .project-filter{display:flex;align-items:center;gap:4px;overflow-x:auto;max-width:min(520px,52vw);padding:2px;scrollbar-width:none}
 .todo-app .project-filter::-webkit-scrollbar{display:none}
@@ -347,14 +352,14 @@ body.card-resizing{cursor:nwse-resize}
 }
 .todo-app .proj-chip i{width:7px;height:7px;border-radius:50%;background:var(--c,var(--muted));display:inline-block}
 .todo-app .proj-chip:hover{color:var(--ink);background:var(--glass-2)}
-.todo-app .proj-chip.active{color:var(--ink);background:var(--todo-surface-4);border-color:var(--line);font-weight:500}
+.todo-app .proj-chip.active{color:var(--ink);background:var(--todo-surface-4);border-color:var(--todo-line);font-weight:500}
 .todo-app .project-filter .all-chip i{display:none}
 .todo-app .search-box{
   margin-left:auto;display:flex;align-items:center;gap:7px;padding:0 10px;height:34px;min-width:180px;
-  background:var(--glass-2);border:1px solid var(--line);border-radius:11px;color:var(--faint);
+  background:var(--glass-2);border:1px solid var(--todo-line);border-radius:11px;color:var(--faint);
   transition:border-color .15s,background .15s;
 }
-.todo-app .search-box:focus-within{border-color:rgba(129,140,248,.6);background:var(--todo-surface-3);color:var(--muted)}
+.todo-app .search-box:focus-within{border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 60%, transparent);background:var(--todo-surface-3);color:var(--muted)}
 .todo-app .search-box svg{width:14px;height:14px}
 .todo-app .search-box input{border:0;background:transparent;padding:0;height:100%;font-size:12.5px;box-shadow:none;width:150px}
 .todo-app .search-box input:focus{box-shadow:none;background:transparent}
@@ -363,7 +368,7 @@ body.card-resizing{cursor:nwse-resize}
 /* ============ 泳道图 ============ */
 .todo-app .board{display:flex;flex-direction:column;gap:14px}
 .todo-app .lane{
-  background:var(--todo-surface-0);border:1px solid var(--line);border-radius:20px;padding:13px 14px 15px;min-width:0;
+  background:var(--todo-surface-0);border:1px solid var(--todo-line);border-radius:20px;padding:13px 14px 15px;min-width:0;
 }
 .todo-app .lane-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px;flex-wrap:wrap}
 .todo-app .lane-title{display:flex;align-items:center;gap:9px;min-width:0}
@@ -377,7 +382,7 @@ body.card-resizing{cursor:nwse-resize}
   border-top:2px solid color-mix(in srgb,var(--status-color,var(--todo-accent, #818cf8)) 72%,transparent);
   transition:background .15s,border-color .15s;
 }
-.todo-app .status-col.drag-over{background:rgba(129,140,248,.09);border-color:rgba(129,140,248,.45)}
+.todo-app .status-col.drag-over{background:color-mix(in srgb, var(--todo-accent, #818cf8) 9%, transparent);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
 .todo-app .col-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 2px 9px}
 .todo-app .col-title{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:600}
 .todo-app .col-title .status-dot{width:8px;height:8px;box-shadow:none}
@@ -415,8 +420,8 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .task-grip svg{width:13px;height:13px}
 .todo-app .task-card:hover .task-grip{opacity:.75}
 .todo-app .drop-marker{
-  height:50px;border-radius:12px;border:1.5px dashed rgba(129,140,248,.7);
-  background:rgba(129,140,248,.12);flex-shrink:0;pointer-events:none;
+  height:50px;border-radius:12px;border:1.5px dashed color-mix(in srgb, var(--todo-accent, #818cf8) 70%, transparent);
+  background:color-mix(in srgb, var(--todo-accent, #818cf8) 12%, transparent);flex-shrink:0;pointer-events:none;
 }
 
 /* chips */
@@ -438,7 +443,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .list-wrap{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;gap:13px}
 .todo-app .quick-add{
   display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;border-radius:15px;
-  background:var(--todo-surface-1);border:1px solid var(--line);flex-wrap:wrap;
+  background:var(--todo-surface-1);border:1px solid var(--todo-line);flex-wrap:wrap;
 }
 .todo-app .quick-add > svg{color:var(--todo-accent, #818cf8)}
 .todo-app .quick-add input{border:0;background:transparent;padding:6px 2px;flex:1;min-width:160px;box-shadow:none;font-size:13px}
@@ -447,7 +452,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .quick-add .todo-select-trigger{border-color:transparent;background:var(--todo-surface-2);padding:6px 9px;min-height:30px;font-size:12px;border-radius:9px}
 .todo-app .quick-add .todo-select-trigger:hover{background:var(--todo-surface-3);border-color:transparent}
 .todo-app .quick-add .btn{padding:7px 12px}
-.todo-app .list-group{background:var(--todo-surface-0);border:1px solid var(--line);border-radius:18px;padding:12px 14px 8px}
+.todo-app .list-group{background:var(--todo-surface-0);border:1px solid var(--todo-line);border-radius:18px;padding:12px 14px 8px}
 .todo-app .list-group-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:5px}
 .todo-app .list-group-title{display:flex;align-items:center;gap:8px;min-width:0}
 .todo-app .list-group-title h3{font-size:14.5px;font-weight:600}
@@ -475,28 +480,28 @@ body.card-resizing{cursor:nwse-resize}
 /* ============ 日历视图 ============ */
 .todo-app .cal-layout{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:14px;align-items:start}
 .todo-app .cal-scroll{min-width:0;overflow-x:auto;border-radius:18px}
-.todo-app .cal-card{min-width:620px;background:var(--todo-surface-0);border:1px solid var(--line);border-radius:18px;padding:12px 12px 12px;overflow:hidden}
+.todo-app .cal-card{min-width:620px;background:var(--todo-surface-0);border:1px solid var(--todo-line);border-radius:18px;padding:12px 12px 12px;overflow:hidden}
 .todo-app .cal-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px;padding:0 2px}
 .todo-app .cal-toolbar h3{font-size:16px;font-weight:600;letter-spacing:.2px}
 .todo-app .cal-nav{display:flex;align-items:center;gap:4px}
-.todo-app .cal-weekdays{display:grid;grid-template-columns:repeat(7,1fr);background:var(--todo-surface-1);border:1px solid var(--line);border-bottom:0;border-radius:12px 12px 0 0;overflow:hidden}
+.todo-app .cal-weekdays{display:grid;grid-template-columns:repeat(7,1fr);background:var(--todo-surface-1);border:1px solid var(--todo-line);border-bottom:0;border-radius:12px 12px 0 0;overflow:hidden}
 .todo-app .cal-weekdays span{padding:8px 0;text-align:center;font-size:11px;color:var(--muted);font-weight:500}
 .todo-app .cal-weekdays span:is(:nth-child(6),:nth-child(7)){color:var(--faint)}
-.todo-app .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);border-left:1px solid var(--line);border-top:1px solid var(--line);border-radius:0 0 12px 12px;overflow:hidden}
+.todo-app .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);border-left:1px solid var(--todo-line);border-top:1px solid var(--todo-line);border-radius:0 0 12px 12px;overflow:hidden}
 .todo-app .cal-day{
   min-height:112px;padding:5px 5px 6px;display:flex;flex-direction:column;gap:3px;min-width:0;
-  background:var(--todo-day-bg);border-right:1px solid var(--line);border-bottom:1px solid var(--line);
+  background:var(--todo-day-bg);border-right:1px solid var(--todo-line);border-bottom:1px solid var(--todo-line);
   transition:background .15s,box-shadow .15s;
 }
 .todo-app .cal-day:nth-child(7n){border-right:0}
 .todo-app .cal-day.weekend{background:var(--todo-day-weekend)}
 .todo-app .cal-day.other-month{background:var(--todo-day-other)}
 .todo-app .cal-day.other-month .day-num, .todo-app .cal-day.other-month .cal-tasks{opacity:.42}
-.todo-app .cal-day.today{background:rgba(129,140,248,.1);box-shadow:inset 0 0 0 1px rgba(129,140,248,.5)}
-.todo-app .cal-day.drag-over{background:rgba(129,140,248,.24);box-shadow:inset 0 0 0 1.5px rgba(129,140,248,.75)}
+.todo-app .cal-day.today{background:color-mix(in srgb, var(--todo-accent, #818cf8) 10%, transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 50%, transparent)}
+.todo-app .cal-day.drag-over{background:color-mix(in srgb, var(--todo-accent, #818cf8) 24%, transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb, var(--todo-accent, #818cf8) 75%, transparent)}
 .todo-app .cal-day-head{display:flex;align-items:center;justify-content:space-between;gap:3px;min-height:21px}
 .todo-app .day-num{font-size:11.5px;font-weight:600;width:21px;height:21px;display:grid;place-items:center;border-radius:50%;color:var(--muted)}
-.todo-app .cal-day.today .day-num{background:var(--todo-accent, #818cf8);color:#fff;box-shadow:0 3px 10px rgba(99,102,241,.45)}
+.todo-app .cal-day.today .day-num{background:var(--todo-accent, #818cf8);color:#fff;box-shadow:0 3px 10px color-mix(in srgb,var(--todo-accent, #6366f1) 45%,transparent)}
 .todo-app .cal-add{width:19px;height:19px;border-radius:6px;display:grid;place-items:center;color:var(--muted);opacity:0;transition:opacity .15s,background .15s}
 .todo-app .cal-add svg{width:12px;height:12px}
 .todo-app .cal-day:hover .cal-add, .todo-app .cal-add:focus-visible{opacity:1}
@@ -515,12 +520,12 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .cal-task-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .todo-app .cal-more{font-size:10px;color:var(--faint);padding-left:3px}
 .todo-app .cal-side{display:flex;flex-direction:column;gap:10px;min-width:0}
-.todo-app .side-card{background:var(--todo-surface-0);border:1px solid var(--line);border-radius:17px;padding:12px}
+.todo-app .side-card{background:var(--todo-surface-0);border:1px solid var(--todo-line);border-radius:17px;padding:12px}
 .todo-app .side-card > header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
 .todo-app .side-card h4{display:flex;align-items:center;justify-content:flex-start;gap:6px;font-size:12.5px;font-weight:600}
 .todo-app .side-card h4 svg{width:14px;height:14px;color:var(--muted)}
 .todo-app .undated-list{display:flex;flex-direction:column;gap:5px;margin-top:8px;min-height:64px;border-radius:11px;border:1px dashed transparent;transition:border-color .15s,background .15s;padding:2px}
-.todo-app .undated-list.drag-over{border-color:rgba(129,140,248,.6);background:rgba(129,140,248,.08)}
+.todo-app .undated-list.drag-over{border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 60%, transparent);background:color-mix(in srgb, var(--todo-accent, #818cf8) 8%, transparent)}
 .todo-app .undated-empty{padding:18px 6px;text-align:center;font-size:11.5px;color:var(--faint);line-height:1.6}
 .todo-app .cal-tip{
   display:flex;align-items:flex-start;gap:7px;font-size:11.5px;line-height:1.65;color:var(--muted);
@@ -536,7 +541,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .modal{
   width:min(570px,94vw);max-height:90vh;overflow:auto;padding:22px;
   background:var(--todo-modal-bg);
-  border:1px solid var(--line-strong);border-radius:22px;
+  border:1px solid var(--todo-line-strong);border-radius:22px;
   box-shadow:var(--todo-modal-shadow);
   animation:panelIn .18s cubic-bezier(.2,.8,.2,1);
 }
@@ -556,7 +561,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .confirm-head{display:flex;align-items:flex-start;gap:12px}
 .todo-app .confirm-icon{
   width:38px;height:38px;border-radius:12px;display:grid;place-items:center;flex-shrink:0;
-  background:rgba(129,140,248,.16);border:1px solid rgba(129,140,248,.3);color:var(--todo-accent-ink-strong);
+  background:color-mix(in srgb, var(--todo-accent, #818cf8) 16%, transparent);border:1px solid color-mix(in srgb, var(--todo-accent, #818cf8) 30%, transparent);color:var(--todo-accent-ink-strong);
 }
 .todo-app .confirm-icon.danger{background:rgba(251,113,133,.14);border-color:rgba(251,113,133,.3);color:var(--todo-danger-ink)}
 .todo-app .confirm-head h3{font-size:15.5px;font-weight:650;letter-spacing:.1px;margin-bottom:5px}
@@ -574,19 +579,19 @@ body.card-resizing{cursor:nwse-resize}
   background:var(--todo-surface-2);color:var(--muted);transition:background .15s,color .15s,border-color .15s;
 }
 .todo-app .priority-pick button:hover{color:var(--ink);background:var(--todo-surface-4)}
-.todo-app .priority-pick button.active{color:var(--ink);background:rgba(129,140,248,.22);border-color:rgba(129,140,248,.45)}
+.todo-app .priority-pick button.active{color:var(--ink);background:color-mix(in srgb, var(--todo-accent, #818cf8) 22%, transparent);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
 
 /* ============ 主题化下拉框 / 日期选择器 ============ */
 .todo-app .todo-pop-layer{pointer-events:auto}
 .todo-app .todo-select{position:relative;width:100%;min-width:0}
 .todo-app .todo-select-trigger{
   display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:9px 11px;
-  border:1px solid var(--line);border-radius:11px;background:var(--todo-surface-2);color:var(--ink);
+  border:1px solid var(--todo-line);border-radius:11px;background:var(--todo-surface-2);color:var(--ink);
   text-align:left;font:inherit;line-height:1.4;cursor:pointer;
   transition:border-color .15s,background .15s,box-shadow .15s;
 }
-.todo-app .todo-select-trigger:hover{background:var(--todo-surface-3);border-color:var(--line-strong)}
-.todo-app .todo-select.open .todo-select-trigger{border-color:rgba(129,140,248,.75);background:var(--todo-surface-3);box-shadow:0 0 0 3px rgba(129,140,248,.14)}
+.todo-app .todo-select-trigger:hover{background:var(--todo-surface-3);border-color:var(--todo-line-strong)}
+.todo-app .todo-select.open .todo-select-trigger{border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 75%, transparent);background:var(--todo-surface-3);box-shadow:0 0 0 3px color-mix(in srgb, var(--todo-accent, #818cf8) 14%, transparent)}
 .todo-app .todo-select.disabled{opacity:.55}
 .todo-app .todo-select.disabled .todo-select-trigger{cursor:not-allowed}
 .todo-app .select-dot{
@@ -681,7 +686,7 @@ body.card-resizing{cursor:nwse-resize}
   font-size:12.5px;color:var(--muted);transition:background .15s,color .15s;
 }
 .todo-app .manage-proj:hover{background:var(--todo-surface-2);color:var(--ink)}
-.todo-app .manage-proj.active{background:rgba(129,140,248,.2);color:var(--ink);box-shadow:inset 0 0 0 1px rgba(129,140,248,.35)}
+.todo-app .manage-proj.active{background:color-mix(in srgb, var(--todo-accent, #818cf8) 20%, transparent);color:var(--ink);box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 35%, transparent)}
 .todo-app .manage-proj .m-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .todo-app .manage-proj .m-count{font-size:10.5px;color:var(--faint)}
 .todo-app .add-inline{display:flex;align-items:center;gap:5px;margin-top:auto;padding-top:8px;border-top:1px solid var(--todo-surface-2)}
@@ -718,12 +723,12 @@ body.card-resizing{cursor:nwse-resize}
   color:var(--muted);transition:background .15s,color .15s;
 }
 .todo-app .card-item:hover{background:var(--todo-surface-2);color:var(--ink)}
-.todo-app .card-item.active{background:rgba(129,140,248,.2);color:var(--ink);box-shadow:inset 0 0 0 1px rgba(129,140,248,.35)}
+.todo-app .card-item.active{background:color-mix(in srgb, var(--todo-accent, #818cf8) 20%, transparent);color:var(--ink);box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 35%, transparent)}
 .todo-app .card-item-icon{
   width:26px;height:26px;border-radius:8px;display:grid;place-items:center;flex-shrink:0;
   background:var(--todo-surface-3);color:var(--muted);
 }
-.todo-app .card-item.active .card-item-icon{background:rgba(129,140,248,.28);color:var(--todo-accent-ink)}
+.todo-app .card-item.active .card-item-icon{background:color-mix(in srgb, var(--todo-accent, #818cf8) 28%, transparent);color:var(--todo-accent-ink)}
 .todo-app .card-item-icon svg{width:14px;height:14px}
 .todo-app .card-item-text{min-width:0;flex:1}
 .todo-app .card-item-text b{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -734,19 +739,19 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .card-type-pick{display:grid;grid-template-columns:1fr 1fr;gap:9px}
 .todo-app .type-option{
   display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:12px;border-radius:14px;text-align:left;
-  background:var(--todo-surface-1);border:1px solid var(--line);
+  background:var(--todo-surface-1);border:1px solid var(--todo-line);
   transition:background .15s,border-color .15s,box-shadow .15s;
 }
 .todo-app .type-option:hover{background:var(--todo-surface-3)}
 .todo-app .type-option.active{
-  background:rgba(129,140,248,.16);border-color:rgba(129,140,248,.55);
-  box-shadow:inset 0 0 0 1px rgba(129,140,248,.2);
+  background:color-mix(in srgb, var(--todo-accent, #818cf8) 16%, transparent);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 55%, transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--todo-accent, #818cf8) 20%, transparent);
 }
 .todo-app .type-option-icon{
   width:30px;height:30px;border-radius:9px;display:grid;place-items:center;margin-bottom:2px;
   background:var(--todo-surface-3);color:var(--muted);
 }
-.todo-app .type-option.active .type-option-icon{background:rgba(129,140,248,.3);color:var(--todo-accent-ink)}
+.todo-app .type-option.active .type-option-icon{background:color-mix(in srgb, var(--todo-accent, #818cf8) 30%, transparent);color:var(--todo-accent-ink)}
 .todo-app .type-option b{font-size:13px;font-weight:600}
 .todo-app .type-option small{font-size:11px;line-height:1.6;color:var(--muted)}
 .todo-app .card-scope-note{
@@ -761,15 +766,15 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .card-empty-detail{padding:48px 18px}
 
 .todo-app .import-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:14px 0}
-.todo-app .import-stat{background:var(--todo-surface-1);border:1px solid var(--line);border-radius:13px;padding:11px 13px}
+.todo-app .import-stat{background:var(--todo-surface-1);border:1px solid var(--todo-line);border-radius:13px;padding:11px 13px}
 .todo-app .import-stat b{display:block;font-size:20px;font-weight:650;letter-spacing:.2px}
 .todo-app .import-stat span{font-size:11.5px;color:var(--muted)}
 .todo-app .import-modes{display:flex;flex-direction:column;gap:7px;margin-top:14px}
 .todo-app .import-mode{
   display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border-radius:13px;text-align:left;
-  background:var(--todo-surface-1);border:1px solid var(--line);transition:border-color .15s,background .15s;width:100%;
+  background:var(--todo-surface-1);border:1px solid var(--todo-line);transition:border-color .15s,background .15s;width:100%;
 }
-.todo-app .import-mode:hover{background:rgba(129,140,248,.12);border-color:rgba(129,140,248,.45)}
+.todo-app .import-mode:hover{background:color-mix(in srgb, var(--todo-accent, #818cf8) 12%, transparent);border-color:color-mix(in srgb, var(--todo-accent, #818cf8) 45%, transparent)}
 .todo-app .import-mode b{display:block;font-size:13px;font-weight:600;margin-bottom:2px}
 .todo-app .import-mode small{font-size:11.5px;color:var(--muted);line-height:1.55;display:block}
 .todo-app .import-mode svg{margin-top:2px;color:var(--todo-accent, #818cf8)}

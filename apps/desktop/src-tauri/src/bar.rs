@@ -2,13 +2,14 @@ use crate::{
     desktop,
     store::{Host, R},
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static MANUAL_POSITION: AtomicBool = AtomicBool::new(false);
 static TRAY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 
 // CSS pixels in the WebView map to physical pixels through its own
 // devicePixelRatio. Tauri's window.scale_factor() can report 1 on displays with
@@ -130,6 +131,30 @@ pub fn apply_dock_topmost(window: &WebviewWindow, pinned: bool, focused: bool) -
     Ok(())
 }
 
+/// Keep a pinned Dock above other topmost windows (some browsers and shell
+/// helpers mark their own windows topmost). A single lightweight thread checks
+/// the z-order above the Dock and raises it only when a foreign topmost window
+/// sits over it, so menus, popups and system flyouts are left alone.
+pub fn start_dock_guard(app: AppHandle) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) { return; }
+    #[cfg(windows)]
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let active = match app.state::<Host>().0.lock() {
+            Ok(s) => !ENABLED.load(Ordering::Relaxed) && !s.safe && s.cfg.active("dock")
+                && !s.cfg.hidden.iter().any(|id| id == "dock") && s.cfg.dock_always_on_top,
+            Err(_) => false,
+        };
+        if !active { continue; }
+        let hwnd = DOCK_HWND.load(Ordering::Relaxed);
+        if hwnd == 0 { continue; }
+        win::ensure_dock_above_foreign_topmost(hwnd);
+    });
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
     MANUAL_POSITION.store(false, Ordering::Relaxed);
     let (enabled,topmost)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!ENABLED.load(Ordering::Relaxed)&&!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top)};
@@ -155,10 +180,14 @@ pub fn prepare_desktop_dock(app:&AppHandle)->R {
         .title("XStar · Dock").decorations(false).shadow(false).transparent(true)
         .resizable(false).skip_taskbar(true).focused(false).inner_size(720.,96.)
         .always_on_top(topmost).visible(true).build().map(|window| {
+            if let Ok(hwnd) = window.hwnd() {
+                DOCK_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+            }
             let _=apply_dock_topmost(&window,topmost,false);
-            // Place the freshly created window once. The page reports its
-            // measured content size afterwards, so this is the only geometry
-            // adjustment that belongs to the native side.
+            start_dock_guard(app.clone());
+            // The page keeps its content invisible and asks for the measured
+            // size before revealing, so this only gives the native window a
+            // sensible starting anchor instead of flashing placeholder icons.
             let _=position_desktop_dock(&window,&theme);
             let h=app.clone();
             let event_window=window.clone();
@@ -179,7 +208,10 @@ pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool,scale:
     let scale=css_scale(&window,scale);
     let new_size=tauri::PhysicalSize::new((width as f64*scale).round() as u32,(height as f64*scale).round() as u32);
     let (x,y)=if place {
-        if let Some(monitor)=window.current_monitor().map_err(|e|e.to_string())? {
+        // Prefer the monitor under the Dock, falling back to the primary one
+        // while the window still has its creation geometry.
+        let monitor=window.current_monitor().ok().flatten().or_else(||window.primary_monitor().ok().flatten());
+        if let Some(monitor)=monitor {
             let area=monitor.work_area();
             dock_coordinates(&theme,area.position.x,area.position.y,area.size.width as i32,area.size.height as i32,scale,new_size.width,new_size.height)
         } else {
@@ -573,6 +605,12 @@ pub fn bar_action(app: AppHandle, action: String) -> R {
     }
 }
 
+/// Opens a native Windows shell flyout (Quick Settings, Action Center, ...).
+#[cfg(windows)]
+pub fn system_shortcut(action: &str) -> R {
+    win::shortcut(action)
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrayItem { pub id: String, pub name: String, pub detail: String, pub available: bool, pub icon: String }
 
@@ -631,11 +669,82 @@ mod win {
         },
     };
 
+    struct AboveDock { dock: HWND, foreign: bool }
+
+    unsafe extern "system" fn above_dock(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut AboveDock);
+        if hwnd == ctx.dock { return 0; }
+        if IsWindowVisible(hwnd) == 0 { return 1; }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOPMOST as u32 == 0 { return 1; }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == std::process::id() { return 1; }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 { return 1; }
+        if rect.right - rect.left < 80 || rect.bottom - rect.top < 60 { return 1; }
+        if windows_system_process(pid) { return 1; }
+        ctx.foreign = true;
+        0
+    }
+
+    fn windows_system_process(pid: u32) -> bool {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() { return true; }
+            let mut buffer = vec![0u16; 1024];
+            let mut len = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len);
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            if ok == 0 { return true; }
+            let path = String::from_utf16_lossy(&buffer[..len as usize])
+                .replace('/', "\\")
+                .to_lowercase();
+            path.starts_with("c:\\windows\\")
+        }
+    }
+
+    pub fn ensure_dock_above_foreign_topmost(dock_raw: isize) {
+        unsafe {
+            let dock: HWND = dock_raw as _;
+            if IsWindowVisible(dock) == 0 { return; }
+            // Re-assert the native topmost flag in case Windows recreated the
+            // host window or another layer cleared it while pinned.
+            if GetWindowLongPtrW(dock, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST as u32 == 0 {
+                let _ = SetWindowPos(
+                    dock,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                return;
+            }
+            let mut ctx = AboveDock { dock, foreign: false };
+            EnumWindows(Some(above_dock), &mut ctx as *mut AboveDock as LPARAM);
+            if !ctx.foreign { return; }
+            let _ = SetWindowPos(
+                dock,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     // Overlay the task-buttons strip only. Explorer retains the notification
     // area, work-area reservation and taskbar settings even after a hard exit.
     pub fn task_strip(y: i32, height: i32, scale: f64) -> Option<(i32, i32, i32)> {
         unsafe {
-            let tray = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
+            let tray = crate::tray::explorer_tray();
             let mut rect = RECT::default();
             if tray.is_null()
                 || GetWindowRect(tray, &mut rect) == 0
@@ -666,7 +775,7 @@ mod win {
     /// hidden state by another shell utility.
     pub fn restore_taskbar() -> R {
         unsafe {
-            let tray = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
+            let tray = crate::tray::explorer_tray();
             if tray.is_null() {
                 return Err("找不到 Windows 任务栏".into());
             }

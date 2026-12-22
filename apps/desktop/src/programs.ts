@@ -36,17 +36,20 @@ let reading:Promise<void>|undefined
 export function refreshPrograms(){
   return reading??=invoke<Program[]>('programs').then(rows=>{installed.value=rows}).finally(()=>{reading=undefined})
 }
-const pending=new Set<string>()
-export async function loadIcons(values:string[]){
-  const missing=[...new Set(values)].filter(id=>/^[a-f0-9]{64}$/.test(id)&&!pending.has(id)&&!programIcons.has(id))
-  missing.forEach(id=>pending.add(id))
-  try{
+// Run icon batches in order so a second caller that awaits loadIcons never
+// returns while the first request for the same programs is still in flight.
+let iconQueue:Promise<void>=Promise.resolve()
+export function loadIcons(values:string[]){
+  const ids=[...new Set(values)]
+  const task=iconQueue.then(async()=>{
+    const missing=ids.filter(id=>/^[a-f0-9]{64}$/.test(id)&&!programIcons.has(id))
     for(let i=0;i<missing.length;i+=48){
       const rows=await invoke<[string,string|null][]>('program_icons',{ids:missing.slice(i,i+48)})
       for(const [id,url] of rows)programIcons.set(id,url??'')
     }
-  }catch{/* Missing shell icons use the application glyph. */}
-  finally{missing.forEach(id=>pending.delete(id))}
+  }).catch(()=>{/* Missing shell icons use the application glyph. */})
+  iconQueue=task
+  return task
 }
 const recentKey='xstar-recent-programs'
 export function readRecent():string[]{

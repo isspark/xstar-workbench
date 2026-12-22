@@ -7,6 +7,13 @@ mod file_actions;
 mod launcher;
 mod bar;
 mod dock;
+mod attention;
+mod notify;
+mod tray;
+mod toast;
+mod notification_dock;
+mod notification_panel;
+mod dock_popup;
 use std::{fs,path::PathBuf,process::Command,sync::{Mutex,OnceLock},time::{Duration,Instant}};
  use serde::{Deserialize,Serialize};
  use serde_json::Value;
@@ -418,24 +425,48 @@ fn resize_desktop_dock(app:tauri::AppHandle,width:u32,height:u32,place:Option<bo
 #[tauri::command]
 fn move_desktop_dock(app:tauri::AppHandle,x:i32,y:i32)->R<bool>{bar::move_desktop_dock(&app,x,y)}
 fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{let _=desktop::restore(app,false);})).plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent,None)).setup(|app|{
- let dir=home(app.handle())?;std::fs::create_dir_all(&dir).map_err(|_|"无法创建应用目录")?;let safe=std::env::args().any(|v|v=="--safe-mode");let mut st=Store::open(&dir.join("xstar.sqlite3"),safe)?;st.init_desktop()?;let is_safe=st.safe;app.manage(Host(Mutex::new(st)));
+ let dir=home(app.handle())?;std::fs::create_dir_all(&dir).map_err(|_|"无法创建应用目录")?;let safe=std::env::args().any(|v|v=="--safe-mode");let mut st=Store::open(&dir.join("xstar.sqlite3"),safe)?;st.init_desktop()?;let is_safe=st.safe;
+  let tray_enabled=!is_safe&&st.cfg.tray_dock_enabled;let dnd=st.cfg.notification_dnd;
+  app.manage(Host(Mutex::new(st)));
+  notify::prepare(app.handle(),dnd);
+  attention::start(app.handle().clone());
+  if tray_enabled {
+   tray::start(app.handle().clone());
+   toast::prepare(app.handle());
+   if let Err(e)=notification_dock::prepare(app.handle()){eprintln!("notification dock: {e}");}
+  }
       desktop::setup(app.handle(),is_safe)?;bar::prepare_desktop_dock(app.handle())?;desktop::restore(app.handle(),false)?;
+ // Keep Dock visibility maintenance independent from the slower hardware
+ // sampling (PowerShell/WMI can block for seconds).
  let apph=app.handle().clone();
  tauri::async_runtime::spawn(async move {
-  let mut sys=System::new();
   loop {
-   tokio::time::sleep(Duration::from_secs(2)).await;
+   tokio::time::sleep(Duration::from_secs(1)).await;
     let Some(w)=apph.get_webview_window("main") else {break};
     bar::maintain(&apph);
    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) {continue}
    let _=desktop::fit(&w);
-   let enabled=apph.state::<Host>().0.lock().is_ok_and(|s|!s.safe && s.cfg.active("monitor") && !s.cfg.hidden.iter().any(|id|id=="monitor"));
+  }
+ });
+ let appm=app.handle().clone();
+ std::thread::spawn(move || {
+  let mut sys=System::new();
+  loop {
+   std::thread::sleep(Duration::from_secs(2));
+    let Some(w)=appm.get_webview_window("main") else {break};
+   if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) {continue}
+   let enabled=appm.state::<Host>().0.lock().is_ok_and(|s|!s.safe && s.cfg.active("monitor") && !s.cfg.hidden.iter().any(|id|id=="monitor"));
    if !enabled {continue}
-     let _=apph.emit("metrics",read_metrics(&mut sys));
+     let _=appm.emit("metrics",read_metrics(&mut sys));
   }
  });Ok(())})
     .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
-     power_action,schedule_shutdown,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate
- ]).run(tauri::generate_context!()).expect("XStar 启动失败")}
+     power_action,schedule_shutdown,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,
+  tray::tray_snapshot,tray::tray_click,tray::tray_set_pin,tray::tray_reorder_pinned,
+  notify::notification_snapshot,notify::notification_hide,notify::notification_click,notify::notification_dismiss,notify::notification_clear,notify::notification_set_dnd,notify::notification_set_toast,notify::toast_status,notify::toast_request_access,notify::notification_dock_state,
+  notification_dock::notification_dock_resize,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,
+  dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
+ notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout
+ ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{toast::shutdown();tray::stop();}})}

@@ -31,6 +31,7 @@ pub fn identify(bytes:&[u8])->R<String>{
 }
 #[derive(Clone,Serialize,Deserialize,PartialEq)]
 pub struct AppCard {pub id:String,pub name:String,pub apps:Vec<String>}
+fn default_true()->bool{true}
 pub fn validate_cards(cards:&[AppCard])->R {
  let mut names=std::collections::HashSet::new();
  let mut ids=std::collections::HashSet::new();
@@ -55,6 +56,12 @@ pub struct Config{
   pub enabled:BTreeMap<String,bool>,pub hidden:Vec<String>,pub locked:bool,pub positions:BTreeMap<String,(String,f64,f64)>,pub interval:u64,
   pub apps:Vec<String>,pub pins:Vec<String>,pub groups:BTreeMap<String,String>,pub projects:Vec<String>,pub tools:BTreeMap<String,String>,pub recent:Vec<(String,String)>,pub theme:Value,
   #[serde(default)] pub dock_always_on_top:bool,
+  #[serde(default="default_true")] pub tray_dock_enabled:bool,
+  #[serde(default)] pub notification_dnd:bool,
+  #[serde(default="default_true")] pub toast_capture_enabled:bool,
+  #[serde(default="default_true")] pub toast_suppress_native:bool,
+  #[serde(default)] pub tray_pinned:Vec<String>,
+  #[serde(default)] pub tray_order:Vec<String>,
   #[serde(default,skip_serializing_if="Option::is_none")] pub shutdown_at:Option<u64>,
  pub app_groups:Option<[Vec<String>;2]>,
  pub cards:Option<Vec<AppCard>>,
