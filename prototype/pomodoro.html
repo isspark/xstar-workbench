@@ -1,0 +1,1133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>25:00 · 番茄时钟原型</title>
+<style>
+  :root{
+    --ink:#f4f1ec;
+    --muted:#9aa4be;
+    --faint:#6e7896;
+    --hair:rgba(255,255,255,.08);
+    --radius:22px;
+    --focus:#9db4ff;
+    --font:"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{background:#070b19;color:var(--ink);font-family:var(--font);-webkit-font-smoothing:antialiased}
+  button,input{font:inherit}
+  button{cursor:pointer;border:0;background:none;color:inherit}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+  svg.icon{width:16px;height:16px;flex:none;display:block}
+
+  .stage{
+    --phase:#ff7f6e;
+    --phase-soft:rgba(255,127,110,.14);
+    position:relative;isolation:isolate;overflow:hidden;
+    min-height:100vh;padding:18px clamp(16px,3vw,38px) 34px;
+    display:flex;flex-direction:column;gap:18px;
+  }
+  .stage[data-phase="shortBreak"]{--phase:#54d3a3;--phase-soft:rgba(84,211,163,.14)}
+  .stage[data-phase="longBreak"]{--phase:#74aaff;--phase-soft:rgba(116,170,255,.15)}
+  .stage::before{
+    content:"";position:absolute;inset:0;z-index:-2;
+    background:
+      radial-gradient(900px 620px at 12% 6%,rgba(64,88,174,.55),transparent 60%),
+      radial-gradient(760px 540px at 90% 10%,rgba(134,58,119,.45),transparent 58%),
+      radial-gradient(800px 640px at 55% 110%,rgba(24,113,107,.35),transparent 60%),
+      linear-gradient(140deg,#080d1d 0%,#101731 48%,#090d1e 100%);
+  }
+  .stage::after{
+    content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:.32;
+    background-image:radial-gradient(rgba(255,255,255,.16) .6px,transparent .6px);
+    background-size:22px 22px;
+    -webkit-mask-image:linear-gradient(180deg,rgba(0,0,0,.55),transparent 65%);
+    mask-image:linear-gradient(180deg,rgba(0,0,0,.55),transparent 65%);
+  }
+
+  /* ---------- 原型控制条 ---------- */
+  .proto-bar{
+    align-self:center;max-width:100%;display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+    padding:8px 10px 8px 14px;border-radius:999px;
+    border:1px dashed rgba(255,255,255,.17);background:rgba(8,12,26,.58);
+    backdrop-filter:blur(14px);font-size:12px;color:var(--muted);
+  }
+  .proto-tag{display:inline-flex;align-items:center;gap:7px;font-weight:700;letter-spacing:.05em;color:#dbe4ff}
+  .proto-tag::before{content:"";width:6px;height:6px;border-radius:50%;background:#ffca6b;box-shadow:0 0 0 3px rgba(255,202,107,.16)}
+  .proto-label{color:var(--faint)}
+  .seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:rgba(255,255,255,.06)}
+  .seg button{padding:4px 11px;border-radius:999px;font-size:12px;color:var(--muted);transition:background .15s,color .15s}
+  .seg button[aria-pressed="true"]{background:rgba(255,255,255,.15);color:#fff;font-weight:600}
+  .seg button:hover{color:#fff}
+  .proto-btn{
+    padding:5px 11px;border-radius:999px;font-size:12px;color:#c9d2e8;
+    background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.06);
+    transition:background .15s,color .15s;
+  }
+  .proto-btn:hover{background:rgba(255,255,255,.13);color:#fff}
+  .proto-btn[aria-pressed="true"]{color:#dbe4ff}
+
+  /* ---------- 布局 ---------- */
+  .workspace{
+    flex:1;width:min(1340px,100%);margin:0 auto;
+    display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr);
+    gap:clamp(18px,3vw,42px);align-items:center;
+  }
+
+  /* ---------- 桌面区域 ---------- */
+  .desktop-zone{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:16px}
+  .desk-brand{
+    display:flex;align-items:center;gap:9px;font-size:12px;font-weight:600;
+    letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.55);
+  }
+  .desk-brand .mark{
+    width:26px;height:26px;border-radius:9px;display:grid;place-items:center;color:#fff;
+    background:linear-gradient(145deg,rgba(255,255,255,.2),rgba(255,255,255,.05));
+    border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 20px rgba(0,0,0,.25);
+  }
+  .desk-brand .mark svg{width:15px;height:15px}
+  .desk-hint{margin:0;padding-left:4px;font-size:12px;line-height:1.6;color:rgba(255,255,255,.38)}
+
+  .widget{
+    position:relative;overflow:hidden;isolation:isolate;
+    width:100%;max-width:286px;padding:18px 18px 16px;border-radius:24px;
+    background:linear-gradient(160deg,rgba(25,32,58,.82),rgba(12,17,36,.88));
+    border:1px solid rgba(255,255,255,.11);
+    box-shadow:0 26px 60px rgba(2,5,16,.5),inset 0 1px 0 rgba(255,255,255,.08);
+    backdrop-filter:blur(24px);
+    transition:border-color .3s,box-shadow .3s;
+  }
+  .widget::before{
+    content:"";position:absolute;z-index:-1;inset:-40% -30% auto auto;width:180px;height:180px;border-radius:50%;
+    background:var(--phase);opacity:.16;filter:blur(42px);pointer-events:none;
+    transition:background .4s,opacity .4s;
+  }
+  .widget-top{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  .widget-top .phase-dot{
+    width:8px;height:8px;border-radius:50%;background:var(--phase);
+    box-shadow:0 0 0 4px var(--phase-soft);transition:background .3s,box-shadow .3s;
+  }
+  .widget-top b{color:#e9edf9;font-weight:600;letter-spacing:.04em}
+  .widget-tag{
+    margin-left:auto;padding:3px 8px;border-radius:999px;border:1px solid var(--hair);
+    font-size:10px;letter-spacing:.06em;color:var(--faint);white-space:nowrap;
+  }
+  .widget-time{
+    margin:18px 0 14px;font-size:50px;line-height:1.05;font-weight:600;
+    letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:#fff;
+    text-shadow:0 2px 24px rgba(0,0,0,.35);
+  }
+  .widget-track{height:4px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+  .widget-track i{
+    display:block;height:100%;width:100%;border-radius:inherit;background:var(--phase);
+    box-shadow:0 0 12px var(--phase);transition:background .3s,box-shadow .3s;
+  }
+  .widget-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px}
+  .cycle-dots{display:flex;flex-wrap:wrap;gap:5px;max-width:100%}
+  .cycle-dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.14);transition:background .25s,box-shadow .25s}
+  .cycle-dots i.done{background:var(--phase);box-shadow:0 0 8px var(--phase-soft)}
+  .cycle-dots i.current{background:transparent;box-shadow:inset 0 0 0 1.5px var(--phase)}
+  .widget-actions{display:flex;gap:6px;flex:none}
+  .widget-actions button{
+    width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+    color:#dfe6f8;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.07);
+    transition:background .15s,color .15s,box-shadow .2s;
+  }
+  .widget-actions button:hover{background:rgba(255,255,255,.14);color:#fff}
+  .widget-actions button.primary{
+    background:var(--phase);color:#15182a;border-color:transparent;
+    box-shadow:0 6px 18px var(--phase-soft);
+  }
+  .widget-actions button.primary:hover{background:var(--phase);filter:brightness(1.07)}
+
+  /* ---------- 面板窗口 ---------- */
+  .panel{
+    min-width:0;display:flex;flex-direction:column;overflow:hidden;
+    height:clamp(620px,calc(100vh - 150px),760px);
+    border-radius:26px;border:1px solid rgba(255,255,255,.1);
+    background:linear-gradient(180deg,rgba(22,28,54,.88),rgba(10,15,34,.92));
+    box-shadow:0 34px 90px rgba(1,4,18,.6),inset 0 1px 0 rgba(255,255,255,.08);
+    backdrop-filter:blur(30px);
+  }
+  .titlebar{
+    flex:none;height:44px;display:flex;align-items:center;gap:12px;padding:0 16px;
+    border-bottom:1px solid var(--hair);background:rgba(255,255,255,.02);
+    font-size:12px;color:var(--faint);
+  }
+  .win-dots{display:flex;gap:6px}
+  .win-dots i{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.13)}
+  .titlebar .title{margin:0 auto;color:var(--muted);letter-spacing:.03em}
+  .panel-body{display:flex;flex:1;min-height:0}
+
+  .rail{
+    flex:none;width:64px;display:flex;flex-direction:column;align-items:center;gap:6px;
+    padding:14px 8px;border-right:1px solid var(--hair);background:rgba(255,255,255,.015);
+  }
+  .rail-mark{
+    width:38px;height:38px;margin-bottom:8px;border-radius:13px;display:grid;place-items:center;
+    color:#dfe7ff;background:rgba(255,255,255,.06);border:1px solid var(--hair);
+  }
+  .rail-item{
+    width:44px;height:42px;border-radius:12px;display:grid;place-items:center;
+    color:var(--faint);opacity:.75;transition:background .2s,color .2s,opacity .2s;
+  }
+  .rail-item svg{width:18px;height:18px}
+  .rail-item.is-active{
+    opacity:1;color:var(--phase);background:var(--phase-soft);
+    box-shadow:inset 0 0 0 1px var(--phase-soft);
+  }
+
+  .content{
+    flex:1;min-width:0;overflow:auto;display:flex;flex-direction:column;
+    padding:22px 24px 24px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent;
+  }
+  .page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:18px;flex:none}
+  .eyebrow{
+    display:flex;align-items:center;gap:8px;margin-bottom:6px;
+    font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);
+  }
+  .eyebrow::before{content:"";width:6px;height:6px;border-radius:2px;background:var(--phase);transition:background .3s}
+  .page-head h1{margin:0;font-size:24px;font-weight:600;letter-spacing:.02em}
+  .status-chip{
+    display:inline-flex;align-items:center;gap:8px;margin-top:4px;padding:7px 12px;
+    border-radius:999px;border:1px solid var(--hair);background:rgba(255,255,255,.04);
+    font-size:12px;color:var(--muted);white-space:nowrap;transition:color .25s,border-color .25s,background .25s;
+  }
+  .status-chip i{width:6px;height:6px;border-radius:50%;background:var(--faint);transition:background .25s,box-shadow .25s}
+  .stage[data-status="running"] .status-chip{color:var(--phase);border-color:var(--phase-soft);background:var(--phase-soft)}
+  .stage[data-status="running"] .status-chip i{background:var(--phase);box-shadow:0 0 0 3px var(--phase-soft);animation:pulse 1.6s ease-in-out infinite}
+  .stage[data-status="paused"] .status-chip i{background:#f5b85c}
+  @keyframes pulse{50%{box-shadow:0 0 0 6px transparent}}
+
+  .pomo-grid{
+    flex:1;min-height:0;display:grid;gap:16px;align-items:stretch;
+    grid-template-columns:minmax(0,1fr) 274px;
+  }
+
+  /* 计时器主卡 */
+  .timer-card{
+    min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    padding:18px 20px;border-radius:20px;border:1px solid var(--hair);
+    background:
+      radial-gradient(120% 90% at 50% 0%,var(--phase-soft),transparent 60%),
+      rgba(255,255,255,.025);
+    overflow:hidden;transition:background .35s;
+  }
+  .phase-pills{
+    display:flex;gap:4px;padding:4px;border-radius:999px;
+    background:rgba(0,0,0,.2);border:1px solid var(--hair);
+  }
+  .phase-pills span{
+    padding:6px 13px;border-radius:999px;font-size:12px;color:var(--faint);
+    white-space:nowrap;transition:background .2s,color .2s;
+  }
+  .phase-pills span.is-active{background:var(--phase-soft);color:var(--phase);font-weight:600}
+
+  .ring-wrap{position:relative;width:min(252px,72vw);aspect-ratio:1;margin:14px auto 6px;display:grid;place-items:center}
+  .ring-wrap svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);overflow:visible}
+  .ring-bg{fill:none;stroke:rgba(255,255,255,.07);stroke-width:7}
+  .ring-progress{
+    fill:none;stroke:var(--phase);stroke-width:7;stroke-linecap:round;
+    filter:drop-shadow(0 0 7px var(--phase-soft));
+    transition:stroke .35s ease,stroke-dashoffset .16s linear,filter .35s;
+  }
+  .ring-center{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center}
+  .ring-phase{font-size:12px;font-weight:600;letter-spacing:.2em;color:var(--phase);transition:color .3s}
+  .ring-time{
+    font-size:clamp(48px,6vw,64px);line-height:1;font-weight:600;letter-spacing:-.035em;
+    font-variant-numeric:tabular-nums;color:#fff;text-shadow:0 4px 30px rgba(0,0,0,.35);
+  }
+  .ring-round{margin-top:2px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+  .controls{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    height:42px;padding:0 17px;border-radius:13px;white-space:nowrap;
+    font-size:13px;font-weight:600;color:#dfe6f8;
+    background:rgba(255,255,255,.05);border:1px solid var(--hair);
+    transition:background .15s,color .15s,border-color .15s,transform .1s,box-shadow .2s;
+  }
+  .btn:hover{background:rgba(255,255,255,.1);color:#fff}
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{
+    min-width:112px;color:#131626;background:var(--phase);border-color:transparent;
+    box-shadow:0 10px 26px var(--phase-soft);transition:background .3s,box-shadow .3s,transform .1s;
+  }
+  .btn.primary:hover{background:var(--phase);color:#0d1020;filter:brightness(1.07)}
+  .btn.ghost{background:transparent;color:var(--muted)}
+  .btn.ghost:hover{color:#fff;background:rgba(255,255,255,.06)}
+
+  .timer-foot{
+    width:100%;margin-top:14px;padding-top:12px;border-top:1px solid var(--hair);
+    display:flex;align-items:center;justify-content:center;gap:9px;flex-wrap:wrap;
+    font-size:12px;color:var(--muted);
+  }
+  .timer-foot b{color:#fff;font-weight:600;font-variant-numeric:tabular-nums}
+  .timer-foot .sep{width:3px;height:3px;border-radius:50%;background:var(--faint)}
+
+  /* 侧栏卡片 */
+  .side{min-width:0;align-self:start;display:flex;flex-direction:column;gap:14px}
+  .card{padding:16px;border-radius:18px;border:1px solid var(--hair);background:rgba(255,255,255,.028)}
+  .card h2{
+    display:flex;align-items:center;gap:8px;margin:0 0 4px;
+    font-size:13px;font-weight:600;letter-spacing:.03em;color:#e8ecf8;
+  }
+  .card h2 .icon{width:15px;height:15px;color:var(--phase);transition:color .3s}
+  .card-desc{margin:0 0 10px;font-size:11px;line-height:1.5;color:var(--faint)}
+  .settings-list{margin-top:6px}
+  .setting-row{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;
+  }
+  .setting-row + .setting-row{border-top:1px solid rgba(255,255,255,.055)}
+  .setting-row label{font-size:12.5px;color:#d5dbec;white-space:nowrap}
+  .stepper{
+    flex:none;display:flex;align-items:center;gap:1px;padding:2px;
+    border-radius:10px;border:1px solid var(--hair);background:rgba(0,0,0,.22);
+  }
+  .stepper button{
+    width:25px;height:26px;border-radius:7px;display:grid;place-items:center;
+    font-size:15px;line-height:1;color:var(--muted);transition:background .15s,color .15s;
+  }
+  .stepper button:hover{background:rgba(255,255,255,.1);color:#fff}
+  .stepper input{
+    width:32px;height:26px;padding:0;border:0;outline:none;background:transparent;
+    color:#fff;font-size:12.5px;font-weight:600;text-align:center;
+    font-variant-numeric:tabular-nums;appearance:textfield;-moz-appearance:textfield;
+  }
+  .stepper input::-webkit-outer-spin-button,
+  .stepper input::-webkit-inner-spin-button{appearance:none;margin:0}
+  .stepper input:focus-visible{background:rgba(255,255,255,.08);border-radius:6px;outline:1px solid var(--phase)}
+  .stepper .unit{padding:0 6px 0 3px;font-size:11px;color:var(--faint);white-space:nowrap}
+
+  .switch-list{padding-top:2px}
+  .switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0}
+  .switch-row + .switch-row{border-top:1px solid rgba(255,255,255,.055)}
+  .switch-row span{font-size:12.5px;color:#d5dbec}
+  .switch{
+    position:relative;flex:none;width:38px;height:22px;padding:0;border-radius:999px;
+    background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.06);
+    transition:background .2s;
+  }
+  .switch i{
+    position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
+    background:#cfd6ea;box-shadow:0 1px 4px rgba(0,0,0,.35);
+    transition:transform .2s,background .2s;
+  }
+  .switch[aria-checked="true"]{background:var(--phase)}
+  .switch[aria-checked="true"] i{transform:translateX(16px);background:#fff}
+
+  .hint{
+    margin:12px 0 0;padding:10px 11px;border-radius:11px;
+    border:1px solid rgba(255,255,255,.05);background:rgba(255,255,255,.035);
+    font-size:11px;line-height:1.65;color:var(--faint);
+  }
+  .hint b{color:var(--muted);font-weight:500}
+
+  .recap-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+  .recap-tile{
+    min-width:0;padding:10px 11px;border-radius:12px;
+    border:1px solid rgba(255,255,255,.05);background:rgba(0,0,0,.16);
+  }
+  .recap-tile span{display:block;margin-bottom:5px;font-size:11px;color:var(--faint);white-space:nowrap}
+  .recap-tile b{font-size:20px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .recap-tile small{margin-left:3px;font-size:11px;color:var(--faint)}
+
+  /* ---------- Toast ---------- */
+  .toast-stack{
+    position:fixed;z-index:50;top:18px;right:18px;width:min(340px,calc(100vw - 36px));
+    display:flex;flex-direction:column;gap:10px;pointer-events:none;
+  }
+  .toast{
+    position:relative;overflow:hidden;pointer-events:auto;cursor:pointer;
+    display:flex;align-items:flex-start;gap:11px;padding:12px 13px;
+    border-radius:15px;border:1px solid rgba(255,255,255,.12);
+    background:rgba(15,21,42,.94);box-shadow:0 18px 48px rgba(0,0,0,.45);
+    backdrop-filter:blur(20px);animation:toast-in .28s cubic-bezier(.2,.8,.2,1);
+  }
+  .toast::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--phase);transition:background .3s}
+  .toast-icon{
+    flex:none;width:32px;height:32px;border-radius:10px;display:grid;place-items:center;
+    color:var(--phase);background:var(--phase-soft);transition:color .3s,background .3s;
+  }
+  .toast b{display:block;margin-bottom:2px;font-size:13px;color:#fff}
+  .toast p{margin:0;font-size:12px;line-height:1.5;color:var(--muted)}
+  .toast.leaving{animation:toast-out .22s ease forwards}
+  @keyframes toast-in{from{opacity:0;transform:translateX(16px) scale(.98)}to{opacity:1;transform:none}}
+  @keyframes toast-out{to{opacity:0;transform:translateX(14px)}}
+
+  /* ---------- 响应式 ---------- */
+  @media (max-width:1080px){
+    .workspace{grid-template-columns:1fr;align-items:start}
+    .desktop-zone{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:center;gap:14px}
+    .desk-brand{width:100%;justify-content:center}
+    .desk-hint{width:100%;padding:0;text-align:center}
+    .widget{max-width:300px}
+    .panel{height:auto;min-height:0}
+    .content{overflow:visible}
+    .pomo-grid{flex:none}
+  }
+  @media (max-width:760px){
+    .stage{padding:12px 12px 22px;gap:14px}
+    .proto-bar{justify-content:center;border-radius:18px}
+    .rail{display:none}
+    .content{padding:18px 16px}
+    .panel{border-radius:20px}
+    .pomo-grid{grid-template-columns:1fr}
+    .ring-wrap{width:min(230px,68vw)}
+    .side{display:grid;grid-template-columns:1fr;align-self:stretch}
+  }
+  @media (max-width:420px){
+    .widget-time{font-size:44px}
+    .page-head h1{font-size:21px}
+    .timer-card{padding:16px 12px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  }
+</style>
+</head>
+<body>
+
+<!-- 内联图标 -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2c0-.8.9-1.3 1.6-.9l9 6.8c.6.5.6 1.3 0 1.8l-9 6.8c-.7.4-1.6-.1-1.6-.9V5.2Z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="4.5" width="4" height="15" rx="1.4" fill="currentColor"/><rect x="13.5" y="4.5" width="4" height="15" rx="1.4" fill="currentColor"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 24 24"><path d="M5 6.1c0-.7.8-1.2 1.4-.8l8.6 5.2c.6.4.6 1.2 0 1.6L6.4 17.3c-.6.4-1.4-.1-1.4-.8V6.1Z" fill="currentColor"/><rect x="16.5" y="5" width="2.7" height="14" rx="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.5 4.5v5.2h5.2M5.2 14.7a7.2 7.2 0 1 0 1.3-7.1L4.5 9.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.4V12l3.1 1.9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4.2 4.2 8.8-9.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2" fill="currentColor"/><rect x="13" y="4" width="7" height="7" rx="2" fill="currentColor" opacity=".55"/><rect x="4" y="13" width="7" height="7" rx="2" fill="currentColor" opacity=".55"/><rect x="13" y="13" width="7" height="7" rx="2" fill="currentColor"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2-.9 2-1.8 0-.8-.6-1.4-.6-2.2 0-1 .8-1.7 1.8-1.7h1.9c1.4 0 2.4-1 2.4-2.9A8.4 8.4 0 0 0 12 3.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="8.6" cy="10" r="1.2" fill="currentColor"/><circle cx="12" cy="7.8" r="1.2" fill="currentColor"/><circle cx="15.4" cy="9.6" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4l2 2.2h7.6c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7V7.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-todo" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m8.2 12.2 2.5 2.5 5.1-5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-blocks" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+</svg>
+
+<div class="stage" data-phase="work" data-status="idle">
+
+  <!-- 原型控制条 -->
+  <div class="proto-bar" aria-label="原型控制">
+    <span class="proto-tag">交互原型</span>
+    <span class="proto-label">演示速度</span>
+    <div class="seg" role="group" aria-label="演示速度">
+      <button type="button" data-speed="1" aria-pressed="true">1×</button>
+      <button type="button" data-speed="60" aria-pressed="false">60×</button>
+    </div>
+    <button type="button" class="proto-btn" id="finishPhase" title="立即触发自然完成，用于测试提示和阶段切换">模拟阶段结束</button>
+    <button type="button" class="proto-btn" id="soundToggle" aria-pressed="true">提示音：开</button>
+    <button type="button" class="proto-btn" id="resetProto">重置原型</button>
+  </div>
+
+  <main class="workspace">
+
+    <!-- 桌面区域 -->
+    <section class="desktop-zone" aria-label="桌面卡片">
+      <div class="desk-brand">
+        <span class="mark"><svg class="icon"><use href="#i-clock"/></svg></span>
+        XStar Desktop
+      </div>
+
+      <article class="widget" aria-label="番茄时钟桌面卡片">
+        <div class="widget-top">
+          <span class="phase-dot" aria-hidden="true"></span>
+          <b id="widgetPhase">专注</b>
+          <span class="widget-tag">桌面卡片</span>
+        </div>
+        <div class="widget-time" id="widgetTime">25:00</div>
+        <div class="widget-track" aria-hidden="true"><i id="widgetBar"></i></div>
+        <div class="widget-foot">
+          <div class="cycle-dots" id="widgetDots" aria-hidden="true"></div>
+          <div class="widget-actions">
+            <button type="button" id="widgetSkip" aria-label="跳过当前阶段" title="跳过">
+              <svg class="icon"><use href="#i-skip"/></svg>
+            </button>
+            <button type="button" id="widgetToggle" class="primary" aria-label="开始" title="开始">
+              <svg class="icon"><use id="widgetIcon" href="#i-play"/></svg>
+            </button>
+          </div>
+        </div>
+      </article>
+
+      <p class="desk-hint">桌面卡片与面板共用同一份计时状态，任一处操作都会同步。</p>
+    </section>
+
+    <!-- 面板窗口 -->
+    <section class="panel" aria-label="XStar 面板 - 番茄时钟">
+      <div class="titlebar" aria-hidden="true">
+        <div class="win-dots"><i></i><i></i><i></i></div>
+        <span class="title">XStar · 番茄时钟</span>
+      </div>
+
+      <div class="panel-body">
+        <nav class="rail" aria-label="面板导航示意">
+          <div class="rail-mark"><svg class="icon"><use href="#i-clock"/></svg></div>
+          <span class="rail-item" title="开始"><svg class="icon"><use href="#i-grid"/></svg></span>
+          <span class="rail-item" title="外观"><svg class="icon"><use href="#i-palette"/></svg></span>
+          <span class="rail-item" title="管理分组"><svg class="icon"><use href="#i-folder"/></svg></span>
+          <span class="rail-item" title="待办管理"><svg class="icon"><use href="#i-todo"/></svg></span>
+          <span class="rail-item is-active" title="番茄时钟" aria-current="page"><svg class="icon"><use href="#i-clock"/></svg></span>
+          <span class="rail-item" title="插件中心"><svg class="icon"><use href="#i-blocks"/></svg></span>
+          <span class="rail-item" title="设置"><svg class="icon"><use href="#i-gear"/></svg></span>
+        </nav>
+
+        <div class="content">
+          <header class="page-head">
+            <div>
+              <div class="eyebrow">官方插件 · pomodoro</div>
+              <h1>番茄时钟</h1>
+            </div>
+            <span class="status-chip"><i aria-hidden="true"></i><span id="statusText">准备开始</span></span>
+          </header>
+
+          <div class="pomo-grid">
+            <!-- 计时器 -->
+            <section class="timer-card" aria-label="计时器">
+              <div class="phase-pills" aria-label="阶段">
+                <span data-phase="work" class="is-active">专注</span>
+                <span data-phase="shortBreak">短休息</span>
+                <span data-phase="longBreak">长休息</span>
+              </div>
+
+              <div class="ring-wrap">
+                <svg viewBox="0 0 260 260" aria-hidden="true">
+                  <circle class="ring-bg" cx="130" cy="130" r="108"></circle>
+                  <circle class="ring-progress" id="ringProgress" cx="130" cy="130" r="108"></circle>
+                </svg>
+                <div class="ring-center">
+                  <div class="ring-phase" id="phaseName">专注</div>
+                  <div class="ring-time" id="timeText">25:00</div>
+                  <div class="ring-round" id="roundText">第 1 / 4 轮</div>
+                </div>
+              </div>
+
+              <div class="controls">
+                <button type="button" class="btn primary" id="toggleBtn">
+                  <svg class="icon" aria-hidden="true"><use id="toggleIcon" href="#i-play"/></svg>
+                  <span id="toggleLabel">开始</span>
+                </button>
+                <button type="button" class="btn" id="skipBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-skip"/></svg>
+                  跳过
+                </button>
+                <button type="button" class="btn ghost" id="resetBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg>
+                  重置
+                </button>
+              </div>
+
+              <div class="timer-foot">
+                <span>已完成 <b id="doneCount">0</b> 个专注</span>
+                <i class="sep" aria-hidden="true"></i>
+                <span id="nextHint">每 4 轮后长休息</span>
+              </div>
+            </section>
+
+            <!-- 侧栏 -->
+            <aside class="side">
+              <section class="card" aria-label="计时设置">
+                <h2><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>计时设置</h2>
+                <p class="card-desc">修改时长只影响下一阶段，正在进行的计时不会跳变。</p>
+
+                <div class="settings-list">
+                  <div class="setting-row">
+                    <label for="workMin">专注时长</label>
+                    <div class="stepper">
+                      <button type="button" data-step="workMin" data-delta="-1" aria-label="减少专注时长">−</button>
+                      <input id="workMin" data-key="workMin" type="number" inputmode="numeric" min="1" max="180" step="1" value="25" aria-label="专注时长，单位分钟">
+                      <button type="button" data-step="workMin" data-delta="1" aria-label="增加专注时长">+</button>
+                      <span class="unit">分钟</span>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <label for="shortMin">短休息</label>
+                    <div class="stepper">
+                      <button type="button" data-step="shortMin" data-delta="-1" aria-label="减少短休息时长">−</button>
+                      <input id="shortMin" data-key="shortMin" type="number" inputmode="numeric" min="1" max="180" step="1" value="5" aria-label="短休息时长，单位分钟">
+                      <button type="button" data-step="shortMin" data-delta="1" aria-label="增加短休息时长">+</button>
+                      <span class="unit">分钟</span>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <label for="longMin">长休息</label>
+                    <div class="stepper">
+                      <button type="button" data-step="longMin" data-delta="-1" aria-label="减少长休息时长">−</button>
+                      <input id="longMin" data-key="longMin" type="number" inputmode="numeric" min="1" max="180" step="1" value="15" aria-label="长休息时长，单位分钟">
+                      <button type="button" data-step="longMin" data-delta="1" aria-label="增加长休息时长">+</button>
+                      <span class="unit">分钟</span>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <label for="longEvery">长休息间隔</label>
+                    <div class="stepper">
+                      <button type="button" data-step="longEvery" data-delta="-1" aria-label="减少长休息间隔">−</button>
+                      <input id="longEvery" data-key="longEvery" type="number" inputmode="numeric" min="2" max="12" step="1" value="4" aria-label="长休息间隔，单位轮">
+                      <button type="button" data-step="longEvery" data-delta="1" aria-label="增加长休息间隔">+</button>
+                      <span class="unit">轮</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="switch-list">
+                  <div class="switch-row">
+                    <span id="lblAutoBreak">专注结束后自动开始休息</span>
+                    <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lblAutoBreak" data-switch="autoStartBreak"><i></i></button>
+                  </div>
+                  <div class="switch-row">
+                    <span id="lblAutoWork">休息结束后自动开始专注</span>
+                    <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lblAutoWork" data-switch="autoStartWork"><i></i></button>
+                  </div>
+                </div>
+
+                <p class="hint"><b>规则：</b>跳过专注不计入完成轮数；跳过休息直接进入下一阶段；重置只让当前阶段回到起点。</p>
+              </section>
+
+              <section class="card" aria-label="当前会话">
+                <h2><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>当前会话</h2>
+                <div class="recap-grid">
+                  <div class="recap-tile">
+                    <span>已完成专注</span>
+                    <div><b id="recapDone">0</b><small>个</small></div>
+                  </div>
+                  <div class="recap-tile">
+                    <span>本轮进度</span>
+                    <div><b id="recapRound">0 / 4</b><small>轮</small></div>
+                  </div>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 通知 -->
+  <div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'xstar-pomodoro-prototype-v1';
+  const RING_R = 108;
+  const RING_C = 2 * Math.PI * RING_R;
+
+  const DEFAULTS = Object.freeze({
+    workMin: 25,
+    shortMin: 5,
+    longMin: 15,
+    longEvery: 4,
+    autoStartBreak: false,
+    autoStartWork: false
+  });
+  const LIMITS = {
+    workMin: [1, 180],
+    shortMin: [1, 180],
+    longMin: [1, 180],
+    longEvery: [2, 12]
+  };
+  const SWITCH_KEYS = ['autoStartBreak', 'autoStartWork'];
+  const PHASES = {
+    work: { name: '专注' },
+    shortBreak: { name: '短休息' },
+    longBreak: { name: '长休息' }
+  };
+
+  const stage = document.querySelector('.stage');
+  const $ = id => document.getElementById(id);
+
+  const els = {
+    statusText: $('statusText'),
+    phaseName: $('phaseName'),
+    phasePills: [...document.querySelectorAll('.phase-pills span')],
+    timeText: $('timeText'),
+    roundText: $('roundText'),
+    ring: $('ringProgress'),
+    toggleBtn: $('toggleBtn'),
+    toggleIcon: $('toggleIcon'),
+    toggleLabel: $('toggleLabel'),
+    skipBtn: $('skipBtn'),
+    resetBtn: $('resetBtn'),
+    doneCount: $('doneCount'),
+    nextHint: $('nextHint'),
+    recapDone: $('recapDone'),
+    recapRound: $('recapRound'),
+    widgetTime: $('widgetTime'),
+    widgetBar: $('widgetBar'),
+    widgetDots: $('widgetDots'),
+    widgetPhase: $('widgetPhase'),
+    widgetToggle: $('widgetToggle'),
+    widgetIcon: $('widgetIcon'),
+    widgetSkip: $('widgetSkip'),
+    inputs: Object.fromEntries(
+      [...document.querySelectorAll('input[data-key]')].map(el => [el.dataset.key, el])
+    ),
+    stepBtns: [...document.querySelectorAll('button[data-step]')],
+    switches: Object.fromEntries(
+      [...document.querySelectorAll('button[data-switch]')].map(el => [el.dataset.switch, el])
+    ),
+    speedBtns: [...document.querySelectorAll('[data-speed]')],
+    soundToggle: $('soundToggle'),
+    finishPhase: $('finishPhase'),
+    resetProto: $('resetProto'),
+    toastStack: $('toasts')
+  };
+
+  let settings = { ...DEFAULTS };
+  let state = createState();
+  let speed = 1;
+  let soundOn = true;
+  let audioCtx = null;
+  let lastText = '';
+
+  function createState() {
+    const total = phaseTotal('work');
+    return {
+      phase: 'work',
+      status: 'idle',
+      remainingMs: total,
+      totalMs: total,
+      deadline: null,
+      cycleDone: 0,
+      completed: 0
+    };
+  }
+
+  function phaseMinutes(phase) {
+    if (phase === 'work') return settings.workMin;
+    if (phase === 'shortBreak') return settings.shortMin;
+    return settings.longMin;
+  }
+
+  function phaseTotal(phase) {
+    return phaseMinutes(phase) * 60000;
+  }
+
+  function clampSetting(key, value) {
+    const [min, max] = LIMITS[key];
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return settings[key];
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function formatTime(ms) {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  /* ---------- 持久化 ---------- */
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ settings, runtime: state, speed, soundOn }));
+    } catch (_) {}
+  }
+
+  function load() {
+    let raw = null;
+    try {
+      raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    } catch (_) {
+      raw = null;
+    }
+    if (!raw || typeof raw !== 'object') return;
+
+    if (raw.settings && typeof raw.settings === 'object') {
+      for (const key of Object.keys(DEFAULTS)) {
+        if (SWITCH_KEYS.includes(key)) settings[key] = raw.settings[key] === true;
+        else settings[key] = clampSetting(key, raw.settings[key]);
+      }
+    }
+    speed = raw.speed === 60 ? 60 : 1;
+    soundOn = raw.soundOn !== false;
+
+    const rt = raw.runtime;
+    if (!rt || !PHASES[rt.phase] || !['idle', 'running', 'paused'].includes(rt.status)) return;
+
+    state.phase = rt.phase;
+    state.status = rt.status;
+    state.completed = Number.isFinite(Number(rt.completed))
+      ? Math.max(0, Math.floor(Number(rt.completed))) : 0;
+    state.cycleDone = Number.isFinite(Number(rt.cycleDone))
+      ? Math.max(0, Math.floor(Number(rt.cycleDone))) : 0;
+
+    const total = Number.isFinite(Number(rt.totalMs)) && Number(rt.totalMs) > 0
+      ? Number(rt.totalMs) : phaseTotal(state.phase);
+    state.totalMs = total;
+    state.remainingMs = Number.isFinite(Number(rt.remainingMs))
+      ? Math.min(total, Math.max(0, Number(rt.remainingMs))) : total;
+    state.deadline = state.status === 'running' && Number.isFinite(Number(rt.deadline))
+      ? Number(rt.deadline) : null;
+
+    if (state.status === 'running') {
+      if (state.deadline === null) state.status = 'paused';
+      else state.remainingMs = Math.max(0, state.deadline - Date.now());
+    }
+  }
+
+  /* ---------- 提示音 ---------- */
+  function playChime() {
+    if (!soundOn) return;
+    try {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        audioCtx = new Ctx();
+      }
+      if (audioCtx.state === 'suspended') void audioCtx.resume();
+      const now = audioCtx.currentTime;
+      [[880, 0], [1174.66, 0.18]].forEach(([freq, delay]) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, now + delay);
+        gain.gain.exponentialRampToValueAtTime(0.085, now + delay + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + 0.62);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(now + delay);
+        osc.stop(now + delay + 0.66);
+      });
+    } catch (_) {}
+  }
+
+  /* ---------- Toast ---------- */
+  function showToast(title, body) {
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.setAttribute('role', 'status');
+    toast.title = '点击关闭';
+    toast.innerHTML =
+      '<span class="toast-icon" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>' +
+      '<div class="toast-copy"><b></b><p></p></div>';
+    toast.querySelector('b').textContent = title;
+    toast.querySelector('p').textContent = body;
+
+    const remove = () => {
+      if (!toast.isConnected || toast.classList.contains('leaving')) return;
+      toast.classList.add('leaving');
+      setTimeout(() => toast.remove(), 230);
+    };
+    toast.addEventListener('click', remove);
+    els.toastStack.appendChild(toast);
+    while (els.toastStack.children.length > 3) {
+      els.toastStack.firstElementChild.remove();
+    }
+    setTimeout(remove, 4500);
+  }
+
+  /* ---------- 状态机 ---------- */
+  function beginRunning() {
+    state.status = 'running';
+    state.deadline = Date.now() + state.remainingMs / speed;
+  }
+
+  function enterPhase(phase, autoStart, keepFlow) {
+    state.phase = phase;
+    state.status = 'idle';
+    state.deadline = null;
+    state.totalMs = phaseTotal(phase);
+    state.remainingMs = state.totalMs;
+    if (autoStart || keepFlow) beginRunning();
+    save();
+    renderAll();
+  }
+
+  function toggleTimer() {
+    if (state.status === 'running') {
+      state.remainingMs = Math.max(0, state.deadline - Date.now());
+      state.deadline = null;
+      state.status = 'paused';
+    } else {
+      if (state.remainingMs <= 0) state.remainingMs = state.totalMs;
+      beginRunning();
+    }
+    save();
+    renderAll();
+  }
+
+  function resetTimer() {
+    state.status = 'idle';
+    state.deadline = null;
+    state.totalMs = phaseTotal(state.phase);
+    state.remainingMs = state.totalMs;
+    save();
+    renderAll();
+    showToast('已重置', PHASES[state.phase].name + '阶段已回到起点');
+  }
+
+  function skipPhase() {
+    const wasRunning = state.status === 'running';
+    if (wasRunning) state.remainingMs = Math.max(0, state.deadline - Date.now());
+    const from = state.phase;
+    let next;
+
+    if (from === 'work') {
+      next = 'shortBreak';
+    } else {
+      if (from === 'longBreak') state.cycleDone = 0;
+      next = 'work';
+    }
+    enterPhase(next, false, wasRunning);
+    showToast(
+      '已跳过',
+      from === 'work' ? '跳过专注不计入完成轮数' : '已进入下一阶段'
+    );
+  }
+
+  function completePhase() {
+    const finished = state.phase;
+    let next;
+    let auto;
+    let title;
+    let body;
+
+    if (finished === 'work') {
+      state.completed += 1;
+      state.cycleDone = Math.min(settings.longEvery, state.cycleDone + 1);
+      if (state.cycleDone >= settings.longEvery) {
+        next = 'longBreak';
+        title = '专注完成';
+        body = '做得不错，进入长休息';
+      } else {
+        next = 'shortBreak';
+        title = '专注完成';
+        body = '休息一下，进入短休息';
+      }
+      auto = settings.autoStartBreak;
+    } else if (finished === 'shortBreak') {
+      next = 'work';
+      auto = settings.autoStartWork;
+      title = '短休息结束';
+      body = '准备开始下一轮专注';
+    } else {
+      state.cycleDone = 0;
+      next = 'work';
+      auto = settings.autoStartWork;
+      title = '长休息结束';
+      body = '新的一轮开始了';
+    }
+
+    enterPhase(next, auto, false);
+    showToast(title, body + '，' + (auto ? '下一阶段已自动开始' : '点击开始进入下一阶段'));
+    playChime();
+  }
+
+  function setSetting(key, value) {
+    const next = SWITCH_KEYS.includes(key) ? value === true : clampSetting(key, value);
+    if (settings[key] === next) {
+      renderAll();
+      return;
+    }
+    settings[key] = next;
+
+    // 空闲时修改当前阶段时长，立即反映到倒计时上；运行/暂停中只影响下一阶段。
+    if (state.status === 'idle') {
+      state.totalMs = phaseTotal(state.phase);
+      state.remainingMs = state.totalMs;
+      state.deadline = null;
+    }
+    save();
+    renderAll();
+  }
+
+  function setSpeed(next) {
+    if (state.status === 'running' && state.deadline !== null) {
+      state.remainingMs = Math.max(0, state.deadline - Date.now());
+      state.deadline = Date.now() + state.remainingMs / next;
+    }
+    speed = next;
+    save();
+    renderAll();
+  }
+
+  function resetPrototype() {
+    settings = { ...DEFAULTS };
+    speed = 1;
+    soundOn = true;
+    state = createState();
+    lastText = '';
+    save();
+    renderAll();
+    showToast('原型已重置', '设置、计时会话和演示速度已恢复默认');
+  }
+
+  /* ---------- 渲染 ---------- */
+  function paintClock() {
+    const text = formatTime(state.remainingMs);
+    if (text !== lastText) {
+      lastText = text;
+      els.timeText.textContent = text;
+      els.widgetTime.textContent = text;
+      document.title = text + ' · 番茄时钟原型';
+    }
+    const p = state.totalMs > 0
+      ? Math.min(1, Math.max(0, state.remainingMs / state.totalMs)) : 0;
+    els.ring.style.strokeDashoffset = String(RING_C * (1 - p));
+    els.widgetBar.style.width = (p * 100).toFixed(2) + '%';
+  }
+
+  function renderAll() {
+    stage.dataset.phase = state.phase;
+    stage.dataset.status = state.status;
+
+    const phaseName = PHASES[state.phase].name;
+    els.phaseName.textContent = phaseName;
+    els.widgetPhase.textContent = phaseName;
+
+    els.statusText.textContent =
+      state.status === 'idle' ? '准备开始' :
+      state.status === 'paused' ? '已暂停' :
+      state.phase === 'work' ? '专注中' : '休息中';
+
+    els.phasePills.forEach(el => {
+      el.classList.toggle('is-active', el.dataset.phase === state.phase);
+    });
+
+    const n = settings.longEvery;
+    const done = Math.min(state.cycleDone, n);
+    if (state.phase === 'work') {
+      els.roundText.textContent = '第 ' + Math.min(done + 1, n) + ' / ' + n + ' 轮';
+    } else if (state.phase === 'longBreak') {
+      els.roundText.textContent = '已完成 ' + n + ' / ' + n + ' 轮';
+    } else {
+      els.roundText.textContent = '已完成 ' + done + ' / ' + n + ' 轮';
+    }
+
+    els.doneCount.textContent = String(state.completed);
+    els.recapDone.textContent = String(state.completed);
+    els.recapRound.textContent = done + ' / ' + n;
+    els.nextHint.textContent =
+      state.phase === 'work' && n - done === 1
+        ? '本轮结束后长休息'
+        : '每 ' + n + ' 轮后长休息';
+
+    // 轮次圆点
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < n; i++) {
+      const dot = document.createElement('i');
+      if (i < done) dot.className = 'done';
+      else if (state.phase === 'work' && i === done) dot.className = 'current';
+      frag.appendChild(dot);
+    }
+    els.widgetDots.replaceChildren(frag);
+
+    // 主按钮文案和图标
+    const running = state.status === 'running';
+    const action = running
+      ? { icon: 'i-pause', label: '暂停' }
+      : state.status === 'paused'
+        ? { icon: 'i-play', label: '继续' }
+        : { icon: 'i-play', label: '开始' };
+
+    els.toggleIcon.setAttribute('href', '#' + action.icon);
+    els.toggleLabel.textContent = action.label;
+    els.widgetIcon.setAttribute('href', '#' + action.icon);
+    els.widgetToggle.setAttribute('aria-label', action.label);
+    els.widgetToggle.title = action.label;
+    els.widgetToggle.classList.toggle('primary', !running);
+
+    // 设置项同步
+    for (const key of Object.keys(LIMITS)) {
+      els.inputs[key].value = String(settings[key]);
+    }
+    for (const key of SWITCH_KEYS) {
+      els.switches[key].setAttribute('aria-checked', String(settings[key] === true));
+    }
+    els.speedBtns.forEach(btn => {
+      btn.setAttribute('aria-pressed', String(Number(btn.dataset.speed) === speed));
+    });
+    els.soundToggle.textContent = '提示音：' + (soundOn ? '开' : '关');
+    els.soundToggle.setAttribute('aria-pressed', String(soundOn));
+
+    paintClock();
+  }
+
+  /* ---------- 主循环 ---------- */
+  function loop() {
+    if (state.status === 'running' && state.deadline !== null) {
+      const rem = state.deadline - Date.now();
+      if (rem <= 0) {
+        state.remainingMs = 0;
+        completePhase();
+      } else {
+        state.remainingMs = rem;
+      }
+    }
+    paintClock();
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------- 事件绑定 ---------- */
+  function bindEvents() {
+    els.toggleBtn.addEventListener('click', toggleTimer);
+    els.skipBtn.addEventListener('click', skipPhase);
+    els.resetBtn.addEventListener('click', resetTimer);
+    els.widgetToggle.addEventListener('click', toggleTimer);
+    els.widgetSkip.addEventListener('click', skipPhase);
+    els.finishPhase.addEventListener('click', completePhase);
+
+    els.stepBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.step;
+        setSetting(key, Number(settings[key]) + Number(btn.dataset.delta));
+      });
+    });
+
+    Object.values(els.inputs).forEach(input => {
+      input.addEventListener('change', () => {
+        const raw = input.value.trim();
+        if (raw === '') {
+          renderAll();
+          return;
+        }
+        setSetting(input.dataset.key, Number(raw));
+      });
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') input.blur();
+      });
+    });
+
+    Object.values(els.switches).forEach(sw => {
+      sw.addEventListener('click', () => {
+        const key = sw.dataset.switch;
+        setSetting(key, !settings[key]);
+      });
+    });
+
+    els.speedBtns.forEach(btn => {
+      btn.addEventListener('click', () => setSpeed(Number(btn.dataset.speed)));
+    });
+
+    els.soundToggle.addEventListener('click', () => {
+      soundOn = !soundOn;
+      save();
+      renderAll();
+      if (soundOn) playChime();
+    });
+
+    els.resetProto.addEventListener('click', resetPrototype);
+    window.addEventListener('pagehide', save);
+  }
+
+  function init() {
+    els.ring.style.strokeDasharray = RING_C + ' ' + RING_C;
+    load();
+    bindEvents();
+    renderAll();
+    requestAnimationFrame(loop);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

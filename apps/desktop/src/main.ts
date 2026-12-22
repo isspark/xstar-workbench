@@ -3,6 +3,7 @@ import App from './App.vue'
 import './app.css'
 import './workshop.css'
 import './todo.css'
+import './pomodoro.css'
 
 // Small confirmation and naming dialogs stay with their owner. Keep their
 // title reachable even when the native window is resized during a drag.

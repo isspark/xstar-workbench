@@ -14,13 +14,14 @@ mod toast;
 mod notification_dock;
 mod notification_panel;
 mod dock_popup;
+mod pomodoro;
 use std::{fs,path::PathBuf,process::Command,sync::{Mutex,OnceLock},time::{Duration,Instant}};
  use serde::{Deserialize,Serialize};
  use serde_json::Value;
  use sysinfo::{CpuRefreshKind,MemoryRefreshKind,RefreshKind,System};
 use tauri::{Emitter,Manager,State};
 use tauri::path::BaseDirectory;
-use store::{Config,Host,Store,R,WIDGETS};
+use store::{Config,Host,Store,R,SAFE_HIDDEN};
 
  #[derive(Clone,Serialize,Default)]struct GpuMetrics{name:String,usage:Option<f32>,temperature:Option<f32>,memory_used:u64,memory_total:u64}
  #[derive(Clone,Serialize,Default)]struct TemperatureReading{name:String,kind:String,temperature:f32}
@@ -39,7 +40,7 @@ fn get_config(host:State<'_,Host>)->R<Config>{
  s.db.execute("UPDATE startup SET attempts=0",[]).map_err(|_|"启动记录写入失败")?;
  let mut cfg=snapshot(&s);
  cfg.safe_mode=s.safe;
- if s.safe {cfg.hidden=WIDGETS.map(String::from).to_vec()}
+ if s.safe {cfg.hidden=SAFE_HIDDEN.map(String::from).to_vec()}
  Ok(cfg)
 }
  #[tauri::command]
@@ -47,6 +48,11 @@ async fn set_plugin(app:tauri::AppHandle,host:State<'_,Host>,id:String,op:String
  let list;
  {
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;let mut n=s.cfg.clone();n.plugin(&id,&op)?;s.commit(n,Some((&id,&op)))?;
+  if id=="pomodoro"&&op=="disable"{
+   let now=notify::now_ms();
+   let _=s.pomodoro.pause(now);
+   if let Err(e)=s.save_pomodoro(){eprintln!("pomodoro save: {e}");}
+  }
   list=plugins(&s);
  }
  // The independent Dock window is created at startup only when the plugin is
@@ -75,6 +81,56 @@ fn save_todo_state(app:tauri::AppHandle,host:State<'_,Host>,state:Value,origin:O
  drop(s);
  let _=app.emit("todo-changed",TodoChanged{state,origin});
  Ok(())
+}
+fn pomodoro_allowed(s:&Store)->R<()>{
+ if !s.cfg.enabled.contains_key("pomodoro"){return Err("番茄时钟插件尚未安装".into())}
+ if !s.cfg.active("pomodoro"){return Err("番茄时钟插件已停用".into())}
+ if s.safe{return Err("安全模式下无法使用番茄时钟".into())}
+ Ok(())
+}
+#[tauri::command]
+fn get_pomodoro_state(host:State<'_,Host>)->R<pomodoro::Snapshot>{
+ let s=host.0.lock().map_err(|_|"状态锁定失败")?;
+ pomodoro_allowed(&s)?;
+ Ok(s.pomodoro.snapshot(notify::now_ms()))
+}
+#[tauri::command]
+fn pomodoro_action(app:tauri::AppHandle,host:State<'_,Host>,action:String)->R<pomodoro::Snapshot>{
+ let snapshot:pomodoro::Snapshot;
+ {
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  pomodoro_allowed(&s)?;
+  let before=s.pomodoro.clone();
+  let now=notify::now_ms();
+  let result=match action.as_str(){
+   "start"=>s.pomodoro.start(now),
+   "pause"=>s.pomodoro.pause(now),
+   "resume"=>s.pomodoro.resume(now),
+   "skip"=>s.pomodoro.skip(now),
+   "reset"=>s.pomodoro.reset(),
+   _=>Err("不支持的番茄时钟操作".into()),
+  };
+  if let Err(e)=result{s.pomodoro=before;return Err(e)}
+  if let Err(e)=s.save_pomodoro(){s.pomodoro=before;return Err(e)}
+  snapshot=s.pomodoro.snapshot(notify::now_ms());
+ }
+ let _=app.emit("pomodoro-changed",&snapshot);
+ Ok(snapshot)
+}
+#[tauri::command]
+fn pomodoro_set_settings(app:tauri::AppHandle,host:State<'_,Host>,settings:pomodoro::Settings)->R<pomodoro::Snapshot>{
+ let snapshot:pomodoro::Snapshot;
+ {
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  pomodoro_allowed(&s)?;
+  let before=s.pomodoro.clone();
+  let now=notify::now_ms();
+  if let Err(e)=s.pomodoro.set_settings(settings,now){s.pomodoro=before;return Err(e)}
+  if let Err(e)=s.save_pomodoro(){s.pomodoro=before;return Err(e)}
+  snapshot=s.pomodoro.snapshot(now);
+ }
+ let _=app.emit("pomodoro-changed",&snapshot);
+ Ok(snapshot)
 }
 #[cfg(windows)]
 fn pick_json_file(app:&tauri::AppHandle,save:bool,default_name:&str,title:&str)->R<Option<PathBuf>>{
@@ -430,6 +486,13 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|a
   app.manage(Host(Mutex::new(st)));
   notify::prepare(app.handle(),dnd);
   attention::start(app.handle().clone());
+  let app_pomodoro=app.handle().clone();
+  tauri::async_runtime::spawn(async move {
+   loop {
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    pomodoro::tick(&app_pomodoro);
+   }
+  });
   if tray_enabled {
    tray::start(app.handle().clone());
    toast::prepare(app.handle());
@@ -460,7 +523,7 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|a
      let _=appm.emit("metrics",read_metrics(&mut sys));
   }
  });Ok(())})
-    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
+    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
      power_action,schedule_shutdown,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,

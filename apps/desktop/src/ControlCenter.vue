@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue'
-import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,Hexagon,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Trash2} from 'lucide-vue-next'
+import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,Hexagon,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
 import type {DesktopMode} from './resident'
 import TrayPanel from './TrayPanel.vue'
 
@@ -17,7 +17,7 @@ const categories={desktop:['桌面与外观',Monitor],dock:['Dock 与任务栏',
 const tab=ref<keyof typeof categories>(props.safe?'system':'desktop')
 const modes={desktop:['完整桌面','显示壁纸、组件和 Windows 桌面文件。'],wallpaper:['壁纸和组件','只显示壁纸和组件，保留分组中的文件。'],widgets:['透明组件','使用 Windows 桌面，空白区域可点击穿透。']}
 const keyHelp={'Ctrl+Alt+Space':'全局搜索','Ctrl+Alt+X':'开始','Ctrl+Alt+S':'设置','Ctrl+Alt+R':'恢复系统任务栏'}
-const art:Record<string,[typeof Monitor,string]>={dock:[PanelBottom,'#87bcff'],apps:[Layers,'#b49aff'],clock:[Clock3,'#ffba82'],monitor:[Activity,'#5cd9bb'],ai:[Sparkles,'#ef9be6'],todo:[ListTodo,'#7dd3fc'],opencode:[SquareTerminal,'#9bb6ff'],codex:[Hexagon,'#81d9ee']}
+const art:Record<string,[typeof Monitor,string]>={dock:[PanelBottom,'#87bcff'],apps:[Layers,'#b49aff'],clock:[Clock3,'#ffba82'],monitor:[Activity,'#5cd9bb'],ai:[Sparkles,'#ef9be6'],todo:[ListTodo,'#7dd3fc'],pomodoro:[Timer,'#ff9b86'],opencode:[SquareTerminal,'#9bb6ff'],codex:[Hexagon,'#81d9ee']}
 const filter=ref('全部'),query=ref('')
 const filters=['全部','已启用','未启用']
 const enabled=computed(()=>props.plugins.filter(p=>p.enabled).length)

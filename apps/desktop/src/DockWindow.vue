@@ -9,7 +9,7 @@ import ProgramIcon from './ProgramIcon.vue'
 import {dockLabel,dockMenu,useDockTasks,useThumbnails,useAppNotifications,type DockItem} from './dockTasks'
 import {launchProgram,loadIcons,refreshPortable,refreshPrograms,resolvePin} from './programs'
 
-type Theme={color?:string;opacity?:number;blur?:number;radius?:number;border?:number;shadow?:number;style?:number;size?:number;icons?:number;iconRadius?:number;iconInnerSize?:number;iconInnerRadius?:number;iconArtRadius?:number;iconBg?:number;iconBgColor?:string;iconSize?:number;dock?:number;dockDirection?:number;dockSize?:number;dockOpacity?:number;dockBlur?:number;dockBorder?:number;dockShadow?:number;dockGap?:number;dockRadius?:number;dockInset?:number;dockOffset?:number}
+type Theme={color?:string;opacity?:number;blur?:number;radius?:number;border?:number;shadow?:number;style?:number;size?:number;icons?:number;iconRadius?:number;iconInnerSize?:number;iconInnerRadius?:number;iconArtRadius?:number;iconBg?:number;iconBgColor?:string;iconSize?:number;dock?:number;dockDirection?:number;dockLogo?:number;dockSize?:number;dockOpacity?:number;dockBlur?:number;dockBorder?:number;dockShadow?:number;dockGap?:number;dockRadius?:number;dockInset?:number;dockOffset?:number}
 type Config={pins:string[];cards:unknown[]|null;theme:Theme;dock_always_on_top?:boolean}
 const pins=ref<string[]>([]),theme=ref<Theme>({}),error=ref(''),dragging=ref(''),expanded=ref(''),dockTop=ref(false),shown=ref(false)
 const hoveredKey=ref('')
@@ -78,11 +78,33 @@ const iconRadius=computed(()=>{
   return theme.value.iconRadius??24
 })
 const vertical=()=>theme.value.dockDirection===2||(!theme.value.dockDirection&&(theme.value.dock??0)>=2)
+const logoPosition=computed(()=>{
+  const value=Number(theme.value.dockLogo)
+  return Number.isFinite(value)?Math.min(2,Math.max(0,Math.round(value))):0
+})
+type DockSlot={id:string;kind:'launcher'|'divider'|'items';items:DockItem[]}
+const dockSlots=computed<DockSlot[]>(()=>{
+  const all=items.value,launcher:DockSlot={id:'launcher',kind:'launcher',items:[]}
+  if(!all.length)return [launcher]
+  const divider=(id:string):DockSlot=>({id,kind:'divider',items:[]})
+  if(logoPosition.value===1){
+    const middle=Math.ceil(all.length/2)
+    const slots:DockSlot[]=[
+      {id:'items-start',kind:'items',items:all.slice(0,middle)},
+      divider('divider-start'),
+      launcher,
+    ]
+    if(all.length>middle)slots.push(divider('divider-end'),{id:'items-end',kind:'items',items:all.slice(middle)})
+    return slots
+  }
+  const group:DockSlot={id:'items-all',kind:'items',items:all}
+  return logoPosition.value===2?[group,divider('divider'),launcher]:[launcher,divider('divider'),group]
+})
 function dockSizeKey(){
   const t=theme.value
   // The window list and message card live in their own popup window, so the
   // Dock itself never resizes when one of them opens.
-  return [t.dockSize??t.size??37,t.dockGap??6,t.dockDirection??0,t.dock??0,vertical()?1:0,items.value.length].join('|')
+  return [t.dockSize??t.size??37,t.dockGap??6,t.dockDirection??0,t.dock??0,logoPosition.value,vertical()?1:0,items.value.length].join('|')
 }
 async function resizeNativeDock(delay=0){
   // Resize at most every 60ms while a slider is moving. Only size-affecting
@@ -548,16 +570,18 @@ watch(hoverAlerting,()=>refreshOpenPopup())
 <template>
   <div class="dock-stage" :data-icons="iconShape" :data-icon-bg="theme.iconBg ?? 0" :class="{pending:!shown,popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" :style="vars()">
     <div class="dock-frame" :class="{vertical:vertical(),popupTop:theme.dock===0,popupBottom:theme.dock===1,popupRight:theme.dock===2,popupLeft:theme.dock===3}" aria-label="Dock" @pointerdown="startDockDrag" @contextmenu.prevent="menu()">
-     <div class="dock-shell" :class="{vertical:vertical(),clear:dockClear}" :data-style="theme.style??0" @pointerdown="startDockDrag">
-      <button class="dock-launcher" aria-label="打开或关闭开始" title="打开或关闭开始窗口" @click="openLauncher" v-html="logo"/>
-       <em aria-hidden="true"/>
-      <div class="dock-pinned" @wheel="e=>{if(!vertical()){e.preventDefault();(e.currentTarget as HTMLElement).scrollLeft+=e.deltaY}}">
-        <div v-for="item in items" :key="item.key" class="dock-entry">
-          <button :data-item-key="item.key" :data-dock-key="item.pinned?item.key:undefined" class="dock-item" :class="{running:item.windows.length,foreground:item.windows.some(w=>w.active),attention:item.windows.some(w=>w.alerting),dragging:dragging===item.key}" :title="hoverOpen&&hoverItem?.key===item.key?undefined:dockLabel(item)" :aria-label="dockLabel(item)" @pointerdown.stop="beginReorder($event,item)" @mouseenter="itemHover($event,item)" @mouseleave="itemLeave" @click="suppressClick?suppressClick=false:click(item)" @contextmenu.prevent.stop="menu(item)">
-            <ProgramIcon v-if="item.pinned&&item.id" :id="item.id"/><span v-else class="app native-icon"><img v-if="icons.get(item.key)" :src="icons.get(item.key)" alt=""><span v-else class="initial">{{item.name.slice(0,1).toUpperCase()}}</span></span><span v-if="item.windows.length>1" class="window-count">{{item.windows.length}}</span>
-          </button>
+     <div class="dock-shell" :class="{vertical:vertical(),clear:dockClear,'logo-center':logoPosition===1,'logo-end':logoPosition===2}" :data-style="theme.style??0" :data-logo="logoPosition" @pointerdown="startDockDrag">
+      <template v-for="slot in dockSlots" :key="slot.id">
+        <button v-if="slot.kind==='launcher'" class="dock-launcher" aria-label="打开或关闭开始" title="打开或关闭开始窗口" @click="openLauncher" v-html="logo"/>
+        <em v-else-if="slot.kind==='divider'" aria-hidden="true"/>
+        <div v-else class="dock-pinned" @wheel="e=>{if(!vertical()){e.preventDefault();(e.currentTarget as HTMLElement).scrollLeft+=e.deltaY}}">
+          <div v-for="item in slot.items" :key="item.key" class="dock-entry">
+            <button :data-item-key="item.key" :data-dock-key="item.pinned?item.key:undefined" class="dock-item" :class="{running:item.windows.length,foreground:item.windows.some(w=>w.active),attention:item.windows.some(w=>w.alerting),dragging:dragging===item.key}" :title="hoverOpen&&hoverItem?.key===item.key?undefined:dockLabel(item)" :aria-label="dockLabel(item)" @pointerdown.stop="beginReorder($event,item)" @mouseenter="itemHover($event,item)" @mouseleave="itemLeave" @click="suppressClick?suppressClick=false:click(item)" @contextmenu.prevent.stop="menu(item)">
+              <ProgramIcon v-if="item.pinned&&item.id" :id="item.id"/><span v-else class="app native-icon"><img v-if="icons.get(item.key)" :src="icons.get(item.key)" alt=""><span v-else class="initial">{{item.name.slice(0,1).toUpperCase()}}</span></span><span v-if="item.windows.length>1" class="window-count">{{item.windows.length}}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      </template>
        <div class="dock-pin-slot"><button type="button" class="dock-pin" :class="{active:dockTop}" :aria-pressed="dockTop" :aria-label="dockTop?'取消 Dock 置顶显示':'Dock 置顶显示'" :title="dockTop?'取消 Dock 置顶显示':'Dock 置顶显示'" @pointerdown.stop @click.stop="toggleDockTop"><Pin/></button></div>
       <output v-if="error" role="alert">{{error}}</output>
     </div>
@@ -637,5 +661,8 @@ watch(hoverAlerting,()=>refreshOpenPopup())
 .dock-shell .dock-pin.active{color:var(--accent)}
 .dock-shell .dock-pin.active svg{fill:currentColor}
 .dock-shell .dock-pin svg{width:12px;height:12px}
+/* Logo can sit at the start, centre or end of the Dock. */
+.dock-shell:not(.vertical).logo-center .dock-launcher,.dock-shell:not(.vertical).logo-end .dock-launcher{margin-left:0}
+.dock-shell:not(.vertical).logo-end .dock-launcher{margin-right:calc(var(--dock-gap) + 5px - clamp(5px,var(--item-size) * .24,18px))}
  </style>
 

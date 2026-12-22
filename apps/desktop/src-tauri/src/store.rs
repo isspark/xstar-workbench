@@ -3,17 +3,22 @@ use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use std::{collections::BTreeMap,io::{Cursor,Write},path::Path,sync::Mutex,time::Instant};
 use sha2::{Sha256,Digest};
+use crate::pomodoro;
 pub type R<T=()> = Result<T,String>;
 pub const WIDGETS:[&str;6]=["dock","apps","clock","monitor","ai","todo"];
+// Safe mode hides every desktop surface, including optional plugins that are
+// not part of the default profile.
+pub const SAFE_HIDDEN:[&str;7]=["dock","apps","clock","monitor","ai","todo","pomodoro"];
 pub const TOOLS:[&str;2]=["opencode","codex"];
 pub const TODO_LIMIT:usize=4*1024*1024;
-pub const CATALOG:[(&str,&str,&str);8]=[
+pub const CATALOG:[(&str,&str,&str);9]=[
  ("dock","Dock 任务栏","显示快捷栏、启动已固定的程序"),
  ("apps","应用分组","显示和启动已添加的应用"),
  ("clock","桌面时钟","读取本机时间"),
  ("monitor","系统资源","读取 CPU、物理内存使用量"),
  ("ai","AI 工作空间","保存所选目录和最近启动记录"),
  ("todo","待办事项","按项目和自定义状态管理待办，支持桌面列表与项目泳道卡片"),
+ ("pomodoro","番茄时钟","专注与休息计时，支持桌面卡片和面板计时器"),
  ("opencode","OpenCode","依赖 AI 工作空间，启动已授权的 opencode.exe"),
  ("codex","Codex","依赖 AI 工作空间，启动已授权的 codex.exe")];
 pub fn package(id:&str)->R<Vec<u8>>{
@@ -169,12 +174,12 @@ pub fn validate_todo(value:&Value)->R<()> {
  if serde_json::to_vec(value).map_err(|_|"待办数据无法序列化")?.len()>TODO_LIMIT{return Err("待办数据超过大小限制".into())}
  Ok(())
 }
-pub struct Store{pub db:Connection,pub cfg:Config,pub safe:bool,pub last:Option<(String,Instant)>}
+pub struct Store{pub db:Connection,pub cfg:Config,pub safe:bool,pub last:Option<(String,Instant)>,pub pomodoro:pomodoro::Runtime}
 pub struct Host(pub Mutex<Store>);
 impl Store{
  pub fn open(path:&Path,safe:bool)->R<Self>{
  let db=Connection::open(path).map_err(|_|"数据库打开失败")?;
- db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
+ db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS pomodoro(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
  let failures:i32=db.query_row("SELECT attempts FROM startup",[],|r|r.get(0)).map_err(|_|"启动记录损坏")?;
  db.execute("UPDATE startup SET attempts=attempts+1",[]).map_err(|_|"无法写入启动记录")?;
  use rusqlite::OptionalExtension;
@@ -182,7 +187,8 @@ impl Store{
   let mut cfg:Config=serde_json::from_str(text.as_deref().unwrap_or("{\"interval\":2}")).map_err(|_|"配置损坏，已保留原文件")?;
   if cfg.enabled.contains_key("apps"){cfg.init_cards()}
  for id in cfg.enabled.keys(){let bytes:Vec<u8>=db.query_row("SELECT body FROM packages WHERE id=?",[id],|r|r.get(0)).unwrap_or_default();if identify(&bytes).ok().as_ref()!=Some(id){cfg.blocked.push(id.clone())}}
-  Ok(Self{db,cfg,safe:safe||failures>=2,last:None})
+  let pomodoro=load_pomodoro(&db);
+  Ok(Self{db,cfg,safe:safe||failures>=2,last:None,pomodoro})
  }
  // Seed only an unconfigured profile. A deliberately emptied Dock or removed
  // plugin must stay that way across restarts, including after an upgrade.
@@ -217,6 +223,14 @@ impl Store{
   tx.commit().map_err(|_|"保存待办数据失败")?;
   Ok(())
  }
+ pub fn save_pomodoro(&mut self)->R<()> {
+  let text=self.pomodoro.to_json()?;
+  if text.len()>pomodoro::LIMIT{return Err("番茄时钟数据超过大小限制".into())}
+  let tx=self.db.transaction().map_err(|_|"保存番茄时钟数据失败")?;
+  tx.execute("INSERT OR REPLACE INTO pomodoro(id,value) VALUES(1,?)",[text]).map_err(|_|"保存番茄时钟数据失败")?;
+  tx.commit().map_err(|_|"保存番茄时钟数据失败")?;
+  Ok(())
+ }
  pub fn commit(&mut self,mut next:Config,op:Option<(&str,&str)>)->R{
   next.portables.retain(|key,_|next.pins.contains(key));
  let err="保存失败，已保留上一次配置";
@@ -226,10 +240,21 @@ impl Store{
   Some((id,"remove"))=>{
    tx.execute("DELETE FROM packages WHERE id=?",[id]).map_err(|_|err)?;
    if id=="todo"{tx.execute("DELETE FROM todo",[]).map_err(|_|err)?;}
+   if id=="pomodoro"{tx.execute("DELETE FROM pomodoro",[]).map_err(|_|err)?;}
   },_=>()}
  tx.execute("INSERT OR REPLACE INTO settings VALUES(1,?)",[serde_json::to_string(&next).map_err(|_|err)?]).map_err(|_|err)?;
- tx.commit().map_err(|_|err)?;self.cfg=next;Ok(())
+ tx.commit().map_err(|_|err)?;self.cfg=next;
+ if op==Some(("pomodoro","remove")){self.pomodoro=pomodoro::Runtime::default();}
+ Ok(())
  }
+}
+fn load_pomodoro(db:&Connection)->pomodoro::Runtime{
+ use rusqlite::OptionalExtension;
+ let text:Option<String>=match db.query_row("SELECT value FROM pomodoro WHERE id=1",[],|r|r.get(0)).optional(){
+  Ok(text)=>text,
+  Err(_)=>None,
+ };
+ text.and_then(|text|pomodoro::Runtime::from_json(&text,crate::notify::now_ms()).ok()).unwrap_or_default()
 }
 #[cfg(test)]mod tests{
   use super::*;
@@ -269,7 +294,8 @@ impl Store{
   assert_eq!(store.cfg.pins.len(),6);
   let cards=store.cfg.cards.as_ref().unwrap();
   assert_eq!(cards.len(),1);assert_eq!(cards[0].name,"默认分组");assert!(cards[0].apps.is_empty());
-  assert!(CATALOG.iter().all(|(id,_,_)|store.cfg.active(id)));
+  assert!(CATALOG.iter().filter(|(id,_,_)|*id!="pomodoro").all(|(id,_,_)|store.cfg.active(id)));
+  assert!(!store.cfg.enabled.contains_key("pomodoro"));
   let mut next=store.cfg.clone();
   next.plugin("dock","remove").unwrap();
   store.commit(next,Some(("dock","remove"))).unwrap();
@@ -324,5 +350,30 @@ impl Store{
   store.commit(cfg,Some(("todo","remove"))).unwrap();
   assert!(!store.cfg.enabled.contains_key("todo"));
   assert!(store.load_todo().unwrap().is_none());
+ }
+ #[test]fn pomodoro_disable_keeps_data_and_uninstall_clears_it(){
+  let mut store=Store::open(Path::new(":memory:"),false).unwrap();
+  let mut cfg=store.cfg.clone();cfg.plugin("pomodoro","install").unwrap();
+  store.commit(cfg,Some(("pomodoro","install"))).unwrap();
+  let mut settings=store.pomodoro.settings.clone();settings.work_min=42;
+  store.pomodoro.set_settings(settings,1_000).unwrap();
+  store.save_pomodoro().unwrap();
+  let mut cfg=store.cfg.clone();cfg.plugin("pomodoro","disable").unwrap();
+  store.commit(cfg,Some(("pomodoro","disable"))).unwrap();
+  assert!(!store.cfg.active("pomodoro"));
+  let kept=load_pomodoro(&store.db);
+  assert_eq!(kept.settings.work_min,42);
+  let mut cfg=store.cfg.clone();cfg.plugin("pomodoro","remove").unwrap();
+  store.commit(cfg,Some(("pomodoro","remove"))).unwrap();
+  assert!(!store.cfg.enabled.contains_key("pomodoro"));
+  let count:i64=store.db.query_row("SELECT count(*) FROM pomodoro",[],|r|r.get(0)).unwrap();
+  assert_eq!(count,0);
+  assert_eq!(store.pomodoro.settings.work_min,25);
+ }
+ #[test]fn pomodoro_is_installed_from_catalog_without_becoming_a_default_widget(){
+  assert!(CATALOG.iter().any(|(id,_,_)|*id=="pomodoro"));
+  assert!(!WIDGETS.contains(&"pomodoro"));
+  assert!(SAFE_HIDDEN.contains(&"pomodoro"));
+  assert_eq!(identify(&package("pomodoro").unwrap()).unwrap(),"pomodoro");
  }
 }

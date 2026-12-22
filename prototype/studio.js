@@ -11,7 +11,7 @@ const fields={
  trayDockSize:['托盘图标大小',10,72,'px'],trayDockOpacity:['托盘不透明度',0,100,'%'],trayDockBlur:['托盘模糊',0,48,'px'],trayDockRadius:['托盘圆角',0,36,'px'],trayDockBorder:['托盘描边',0,100,'%'],trayDockShadow:['托盘阴影',0,80,'%'],trayDockGap:['托盘图标间距',0,16,'px'],trayDockOffset:['托盘沿边位置',0,100,'%'],trayDockInset:['托盘边缘距离',0,80,'px'],
  wallpaperInterval:['切换时间',3,3600,'秒'],iconRadius:['图标圆角',0,50,'%'],iconInnerSize:['内层大小',50,100,'%'],iconInnerRadius:['内层圆角',0,50,'%'],iconArtRadius:['图片圆角',0,50,'%']
 }
-const dockDefaults={dock:0,dockDirection:0,dockSize:37,dockOpacity:48,dockBlur:20,dockBorder:30,dockShadow:20,dockGap:6,dockRadius:20,dockInset:16,dockOffset:50}
+const dockDefaults={dock:0,dockDirection:0,dockLogo:0,dockSize:37,dockOpacity:48,dockBlur:20,dockBorder:30,dockShadow:20,dockGap:6,dockRadius:20,dockInset:16,dockOffset:50}
 const trayDockDefaults={trayDockEdge:0,trayDockStyle:0,trayDockColor:'#b9a8ff',trayDockSize:36,trayDockOpacity:92,trayDockBlur:24,trayDockRadius:20,trayDockBorder:20,trayDockShadow:36,trayDockGap:4,trayDockOffset:100,trayDockInset:12}
 const wallpaperDefaults={wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:''}
 function material(i){return Object.fromEntries(Object.keys(fields).slice(0,5).map((k,j)=>[k,materialProfiles[i][j]]))}
@@ -35,7 +35,7 @@ const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
 function theme(){
   const t=draft||s.theme,body=document.body
  const vertical=t.dockDirection===2||(!t.dockDirection&&t.dock>=2)
- Object.assign(body.dataset,{layout:t.layout,style:t.style,dock:t.dock,font:t.font,icons:t.icons,iconBg:t.iconBg??0,vertical:String(vertical)})
+ Object.assign(body.dataset,{layout:t.layout,style:t.style,dock:t.dock,dockLogo:t.dockLogo??0,font:t.font,icons:t.icons,iconBg:t.iconBg??0,vertical:String(vertical)})
  body.classList.toggle('components-clear',(t.opacity??0)<=0)
  document.querySelector('#desk footer')?.classList.toggle('clear',(t.dockOpacity??0)<=0)
  const vars={accent:t.color,opacity:t.opacity+'%',blur:t.blur+'px',radius:t.radius+'px',edge:t.border+'%',shade:t.shadow+'%',size:t.size+'px','icon-size':(t.size??37)+'px','icon-radius':(t.iconRadius??24)+'%','icon-inner-scale':(t.iconInnerSize??72)/100,'icon-inner-radius':(t.iconInnerRadius??50)+'%','icon-art-radius':(t.iconArtRadius??0)+'%','icon-bg-color':t.iconBgColor||'#ffffff',stroke:(t.stroke??1)+'px','dock-size':(t.dockSize??t.size)+'px','dock-opacity':(t.dockOpacity??t.opacity)+'%','dock-blur':(t.dockBlur??t.blur??20)+'px','dock-border':(t.dockBorder??t.border??30)+'%','dock-shadow':(t.dockShadow??t.shadow??20)+'%','dock-gap':(t.dockGap??6)+'px','dock-inset':(t.dockInset??16)+'px','dock-offset-pct':(t.dockOffset??50)+'%'}
@@ -57,7 +57,16 @@ function theme(){
   if($('#clock'))place(t)
   if(document.body.classList.contains('editing'))window.dispatchEvent(new CustomEvent('xstar-theme-preview',{detail:t}))
 }
-function blocks(){return [$('#clock'),...document.querySelectorAll('#desk main section')].map((el,j)=>[el,el.id?0:el.closest('.right')?(el.querySelector('.metric')?3:4):j<=2?j:j+2])}
+function blocks(){
+ let extra=4
+ return [$('#clock'),...document.querySelectorAll('#desk main section')].map((el,j)=>{
+  let index
+  if(el.id)index=0
+  else if(el.closest('.right'))index=el.querySelector('.metric')?3:el.dataset.card==='ai'?4:++extra
+  else index=j<=2?j:j+2
+  return [el,index]
+ })
+}
 const blockName=(el,i)=>el.dataset.title||widgets[i]||'应用分组'
 const frameKey=(t,el)=>`${t.layout}:${el.dataset.card||el.id||el.dataset.index}`
 function position(t,i){return t.positions[i]||[20+((i-5)%4)*20,40+Math.floor((i-5)/4)*24,100]}
@@ -120,7 +129,9 @@ function panel(){
  groupTitle('设计风格')+groupOptions('style',styles.map((v,i)=>`<i class="sample sample${i}">${icon(['layers','terminal','cloud','zap','droplets','minus','settings','scan'][i])}</i>${v}`),'samples')+groupTitle('桌面字体')+groupOptions('font',['系统','等宽','衬线'])+groupTitle('应用图标')+`<div class="picks">${iconChoices.map(([label,value])=>control('icons:'+value,label,iconActive(value))).join('')}</div>`+range('size',layeredIcon?'外层大小':'图标大小')+range('iconArtRadius')+(layeredIcon?range('iconRadius','外层圆角')+range('iconInnerSize')+range('iconInnerRadius'):shapedIcon?range('iconRadius'):'')+(tileIcon?groupTitle('图标背景')+groupOptions('iconBg',['跟随主题','透明','液态玻璃','深色玻璃','自定义'])+(iconBg===4?`<label class="custom" style="--swatch:${t.iconBgColor||'#ffffff'}"><input type="color" aria-label="图标背景颜色" data-val="iconBgColor" value="${t.iconBgColor||'#ffffff'}"><span>${(t.iconBgColor||'#ffffff').toUpperCase()}</span>${icon('pipette')}</label>`:''):'')
     if(tab===3){
    const verticalDock=draft.dockDirection===2||(!draft.dockDirection&&draft.dock>=2)
+   const logoPosition=verticalDock?['顶部','中间','底部']:['左边','中间','右边']
    return groupTitle('位置与排列')+`<div class="picks">${control('dockDirection:1','横向',!verticalDock)}${control('dockDirection:2','纵向',verticalDock)}</div>`+
+   groupTitle('LOGO 位置')+groupOptions('dockLogo',logoPosition)+
    groupTitle('Dock 外观')+range('dockSize')+range('dockGap')+range('dockRadius')+range('dockOpacity')+range('dockBlur')+range('dockBorder')+range('dockShadow')+
    `<div class="picks">${control('dockReset','恢复 Dock 默认值')}</div><p>拖动桌面 Dock 可自由调整位置。这里独立设置桌面 Dock 的排列方向、图标、圆角、背景、描边与阴影，不影响桌面组件；不透明度只控制背景，为 0 时仍可按「Dock 描边」独立显示边框。图标样式在「外观 → 应用图标」中调整。开启独立任务栏时，桌面 Dock 暂时隐藏。</p>`
   }
@@ -197,7 +208,7 @@ function run(cmd){
  case 'redo':return travel(redo,undo)
  case 'reset':return change(sets[0])
  case 'defaults':return change({...material(draft.style),size:37,stroke:1})
- case 'dockReset':return change({dockDirection:1,dockSize:dockDefaults.dockSize,dockOpacity:dockDefaults.dockOpacity,dockBlur:material(draft.style).blur,dockBorder:material(draft.style).border,dockShadow:material(draft.style).shadow,dockGap:dockDefaults.dockGap,dockRadius:dockDefaults.dockRadius})
+ case 'dockReset':return change({dockDirection:1,dockLogo:dockDefaults.dockLogo,dockSize:dockDefaults.dockSize,dockOpacity:dockDefaults.dockOpacity,dockBlur:material(draft.style).blur,dockBorder:material(draft.style).border,dockShadow:material(draft.style).shadow,dockGap:dockDefaults.dockGap,dockRadius:dockDefaults.dockRadius})
  case 'trayDockReset':return change({...trayDockDefaults})
   case 'tab':tab=i;$('#params').scrollTop=0;break
  case 'mine':case 'sets':mine=key==='mine';$('#gallery').scrollTop=0;break
@@ -280,7 +291,7 @@ stage.addEventListener('keydown',e=>{
 })
 function exportTheme(){let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,theme:draft})],{type:'application/json'}));link.download=draft.name+'.xstar.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),3000)}
 function validatePack(data){
-  const t={stroke:1,frames:{},photoFit:data.theme?.photo?1:0,iconRadius:24,iconInnerSize:72,iconInnerRadius:50,iconArtRadius:0,iconBg:0,iconBgColor:'#ffffff',...dockDefaults,...trayDockDefaults,...wallpaperDefaults,...data.theme,dockSize:data.theme?.dockSize??data.theme?.size??dockDefaults.dockSize,dockOpacity:data.theme?.dockOpacity??data.theme?.opacity??dockDefaults.dockOpacity,dockBlur:data.theme?.dockBlur??data.theme?.blur??dockDefaults.dockBlur,dockBorder:data.theme?.dockBorder??data.theme?.border??dockDefaults.dockBorder,dockShadow:data.theme?.dockShadow??data.theme?.shadow??dockDefaults.dockShadow},limits={layout:4,dock:3,dockDirection:2,trayDockEdge:3,trayDockStyle:4,wall:5,tint:4,style:7,font:2,icons:5,iconBg:4,motion:2,photoFit:photoModes.length-1,wallpaperMode:1,wallpaperOrder:1}
+  const t={stroke:1,frames:{},photoFit:data.theme?.photo?1:0,iconRadius:24,iconInnerSize:72,iconInnerRadius:50,iconArtRadius:0,iconBg:0,iconBgColor:'#ffffff',...dockDefaults,...trayDockDefaults,...wallpaperDefaults,...data.theme,dockSize:data.theme?.dockSize??data.theme?.size??dockDefaults.dockSize,dockOpacity:data.theme?.dockOpacity??data.theme?.opacity??dockDefaults.dockOpacity,dockBlur:data.theme?.dockBlur??data.theme?.blur??dockDefaults.dockBlur,dockBorder:data.theme?.dockBorder??data.theme?.border??dockDefaults.dockBorder,dockShadow:data.theme?.dockShadow??data.theme?.shadow??dockDefaults.dockShadow},limits={layout:4,dock:3,dockDirection:2,dockLogo:2,trayDockEdge:3,trayDockStyle:4,wall:5,tint:4,style:7,font:2,icons:5,iconBg:4,motion:2,photoFit:photoModes.length-1,wallpaperMode:1,wallpaperOrder:1}
   // The shape picker no longer offers circle/square; both are the rounded
   // square at 50% and 0%. Migrate older themes so their look stays the same.
   if(t.icons===2){t.icons=4;t.iconRadius=50}

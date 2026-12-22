@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
+import {computed,nextTick,onMounted,onUnmounted,ref,watch,type Component} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
-import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,ListTodo,Palette,Plus,Settings,Sparkles,SquareTerminal,Terminal,X,AppWindow} from 'lucide-vue-next'
+import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,ListTodo,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,X,AppWindow} from 'lucide-vue-next'
 import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
@@ -16,7 +16,10 @@ import GroupManager from './GroupManager.vue'
 import ProgramIcon from './ProgramIcon.vue'
 import TodoDesktop from './TodoDesktop.vue'
 import TodoPage from './TodoPage.vue'
+import PomodoroDesktop from './PomodoroDesktop.vue'
+import PomodoroPage from './PomodoroPage.vue'
 import {applyTodoRoute} from './todo'
+import {usePomodoro} from './usePomodoro'
 import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
 
 // Shared classic scripts own the canvas and workshop; Vue owns the live widgets.
@@ -54,22 +57,34 @@ type Gpu={name:string;usage?:number;temperature?:number;memory_used:number;memor
 type Metric={cpu:number;memory_used:number;memory_total:number;gpus:Gpu[];temperatures:Temperature[]}
 type ChartSeries={key:string;label:string;title?:string;value?:number;data:number[]}
 type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean}
-const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
-const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,plugins:Blocks,settings:Settings,windows:AppWindow}
+const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
+const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
-type MainTab='launcher'|'studio'|'group'|'todo'|'plugins'|'settings'
-const baseTabs=[
-  {id:'launcher' as const,label:'开始',icon:Layers},
-  {id:'studio' as const,label:'外观',icon:Palette},
-  {id:'group' as const,label:'管理分组',icon:Folder},
-  {id:'plugins' as const,label:'插件中心',icon:Blocks},
-  {id:'settings' as const,label:'设置',icon:Settings},
+type MainTab='launcher'|'studio'|'group'|'todo'|'pomodoro'|'plugins'|'settings'
+type NavTab={id:MainTab;label:string;icon:Component}
+const baseTabs:NavTab[]=[
+  {id:'launcher',label:'开始',icon:Layers},
+  {id:'studio',label:'外观',icon:Palette},
+  {id:'group',label:'管理分组',icon:Folder},
+  {id:'plugins',label:'插件中心',icon:Blocks},
+  {id:'settings',label:'设置',icon:Settings},
 ]
 const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), quiet=ref(false)
 const active=(id:string)=>plugins.value.some(p=>p.id===id&&p.enabled)&&!hidden.value.includes(id)
-const navTabs=computed(()=>active('todo')
-  ?[...baseTabs.slice(0,3),{id:'todo' as const,label:'待办管理',icon:ListTodo},...baseTabs.slice(3)]
-  :[...baseTabs])
+const pomodoro=usePomodoro()
+const sidebarCollapsed=ref(localStorage.getItem('xstar-sidebar')==='collapsed')
+function toggleSidebar(){
+  sidebarCollapsed.value=!sidebarCollapsed.value
+  localStorage.setItem('xstar-sidebar',sidebarCollapsed.value?'collapsed':'expanded')
+}
+const navTabs=computed<NavTab[]>(()=>{
+  const tabs:NavTab[]=[...baseTabs]
+  const optional:NavTab[]=[]
+  if(active('todo'))optional.push({id:'todo',label:'待办管理',icon:ListTodo})
+  if(active('pomodoro'))optional.push({id:'pomodoro',label:'番茄时钟',icon:Timer})
+  tabs.splice(3,0,...optional)
+  return tabs
+})
 const activeTab=computed<MainTab|''>(()=>navTabs.value.some(tab=>tab.id===page.value)?page.value as MainTab:'')
 const nestedPage=computed(()=>['metrics','ai','windows'].includes(page.value))
 const cards=ref<Card[]>([]),pins=ref<string[]>([]),group=ref('')
@@ -116,6 +131,37 @@ watch(pins,rows=>{if(!dockOrder.value||dockOrder.value.some(id=>!rows.includes(i
 const dockState=useDockTasks(()=>active('dock')&&(!isPanel||panelOpen.value&&['windows','launcher'].includes(page.value)),dockPins,report)
 const {items,icons,choices,chosen,selected,activate,toggle}=dockState
 const dockItems=items
+const footerLogo=ref(Number(document.body.dataset.dockLogo)===1?1:Number(document.body.dataset.dockLogo)===2?2:0)
+let footerLogoObserver:MutationObserver|undefined
+type FooterSlot={id:string;kind:'launcher'|'divider'|'items';items:DockItem[]}
+const footerLogoSlots=computed<FooterSlot[]>(()=>{
+  const all=dockItems.value,launcher:FooterSlot={id:'launcher',kind:'launcher',items:[]}
+  if(!all.length)return [launcher]
+  const divider=(id:string):FooterSlot=>({id,kind:'divider',items:[]})
+  if(footerLogo.value===1){
+    const middle=Math.ceil(all.length/2)
+    const slots:FooterSlot[]=[
+      {id:'items-start',kind:'items',items:all.slice(0,middle)},
+      divider('divider-start'),
+      launcher,
+    ]
+    if(all.length>middle)slots.push(divider('divider-end'),{id:'items-end',kind:'items',items:all.slice(middle)})
+    return slots
+  }
+  const group:FooterSlot={id:'items-all',kind:'items',items:all}
+  return footerLogo.value===2?[group,divider('divider'),launcher]:[launcher,divider('divider'),group]
+})
+function footerItemDivider(item:DockItem){
+  const all=dockItems.value,index=all.findIndex(row=>row.key===item.key)
+  return index>0&&!item.pinned&&!!all[index-1]?.pinned
+}
+onMounted(()=>{
+  const sync=()=>{footerLogo.value=Number(document.body.dataset.dockLogo)===1?1:Number(document.body.dataset.dockLogo)===2?2:0}
+  footerLogoObserver=new MutationObserver(sync)
+  footerLogoObserver.observe(document.body,{attributes:true,attributeFilter:['data-dock-logo']})
+  sync()
+})
+onUnmounted(()=>footerLogoObserver?.disconnect())
 let dockDrag:{start:number;base:number;edge:number}|undefined
 function startDockDrag(e:PointerEvent){
   if(e.button!==0||!e.isPrimary)return
@@ -278,6 +324,8 @@ async function refresh(){
   const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
   plugins.value=list
   hidden.value=cfg.hidden
+  if(active('pomodoro'))void pomodoro.refresh().catch(()=>{})
+  else pomodoro.clear()
   pins.value=cfg.pins
   dockAlwaysOnTop.value=cfg.dock_always_on_top
   if(!isPanel)desktopDockWindow.value=await invoke<boolean>('sync_desktop_dock')
@@ -423,6 +471,7 @@ if(!isPanel)watch([mode,quiet,barEnabled],syncDesktop)
 onMounted(async()=>{
   try{
     channel.onmessage=receive
+    void pomodoro.connect().catch(()=>{})
     listeners.push(await listen<string[]>('bar-pins',e=>{
       pins.value=e.payload
       if(isPanel&&active('dock'))void refreshPortable(e.payload).catch(report)
@@ -463,7 +512,7 @@ onMounted(async()=>{
     sample(await invoke<Metric>('system_metrics'))
   }catch(e){report(e)}
 })
-onUnmounted(()=>{document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();listeners.forEach(stop=>stop())})
+onUnmounted(()=>{document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
 function toggleLauncher(){
   if(!isPanel){requestPage('launcher','',true);return}
   if(editing.value){
@@ -504,6 +553,7 @@ async function showPage(target:Page,index=''){
     if(!safeMode.value)invoke<string[]>('hotkeys',{enabled:null}).then(keys=>shortcuts.value=keys).catch(report)
   }
   if(target==='metrics')sample(await invoke<Metric>('system_metrics'))
+  if(target==='pomodoro'&&active('pomodoro'))void pomodoro.refresh().catch(()=>{})
 }
 async function backPage(){
   const previous=pageHistory.value.pop()
@@ -600,13 +650,17 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         <button class="card-grip" aria-label="调整 AI 卡片大小"></button>
       </section>
       <i v-if="active('ai')" aria-hidden="true" class="card-space"></i>
+      <PomodoroDesktop v-if="active('pomodoro')" :quiet="quiet" @open-page="openPage('pomodoro')"/>
+      <i v-if="active('pomodoro')" aria-hidden="true" class="card-space"></i>
     </div>
   </main>
    <footer v-if="active('dock')&&!barEnabled&&!desktopDockWindow" aria-label="Dock" @pointerdown="beginPress" @pointerup="cancelPress" @pointercancel="cancelPress" @pointerleave="cancelPress" @pointermove="movePress" @click.capture="consumePress" @contextmenu.prevent="menu()" @mouseenter="focusDock">
-    <button data-action="launcher" class="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @pointerdown="startDockDrag" @click="toggleLauncher" v-html="brand"></button>
-    <template v-if="items.length"><em></em><div class="pinned" @wheel="scrollDock">
-      <template v-for="(item,i) in dockItems" :key="item.key">
-        <em v-if="!item.pinned && dockItems[i-1]?.pinned" aria-hidden="true"></em>
+    <template v-for="slot in footerLogoSlots" :key="slot.id">
+     <button v-if="slot.kind==='launcher'" data-action="launcher" class="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @pointerdown="startDockDrag" @click="toggleLauncher" v-html="brand"></button>
+     <em v-else-if="slot.kind==='divider'" aria-hidden="true"></em>
+     <div v-else class="pinned" @wheel="scrollDock">
+      <template v-for="item in slot.items" :key="item.key">
+        <em v-if="footerItemDivider(item)" aria-hidden="true"></em>
          <button class="dock-item" :data-dock-key="item.pinned?item.key:undefined" :class="{running:item.windows.length,foreground:item.windows.some(w=>w.active),attention:item.windows.some(w=>w.alerting),dragging:reorder?.key===item.key}" :aria-grabbed="reorder?.key===item.key"
           :title="dockHoverLabel(item)" :aria-label="dockLabel(item)" :aria-haspopup="item.windows.length>1?'dialog':undefined" @pointerdown.stop="beginDockReorder($event,item)" @mouseenter="preview($event,item.windows[0])" @mouseleave="clear" @click="clickDock(item)" @contextmenu.prevent.stop="menu(item)">
           <ProgramIcon v-if="item.pinned&&item.id" :id="item.id"/>
@@ -618,24 +672,33 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
           <span v-if="item.windows.length>1" class="window-count" aria-hidden="true">{{item.windows.length}}</span>
         </button>
       </template>
-    </div></template>
+     </div>
+    </template>
   </footer>
    <button v-else-if="!barEnabled&&!desktopDockWindow" class="fallback" data-action="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @click="toggleLauncher" v-html="brand"></button>
   </template>
   <Teleport v-if="isPanel" to="body">
-    <dialog ref="modal" class="app-shell" :data-page="page" aria-label="XStar" @close="closed" @cancel="cancelPage" @mousedown="drag">
+    <dialog ref="modal" class="app-shell" :class="{'sidebar-collapsed':sidebarCollapsed}" :data-page="page" aria-label="XStar" @close="closed" @cancel="cancelPage" @mousedown="drag">
       <i v-for="edge in edges" :key="edge" class="resize-edge" :data-edge="edge" aria-hidden="true" @mousedown.left.stop.prevent="native.startResizeDragging(edge).catch(report)"></i>
       <header class="shell-nav">
         <div class="shell-brand" aria-hidden="true"><span class="shell-logo" v-html="brand"></span><b>XStar</b></div>
         <button v-if="pageHistory.length" class="shell-back" type="button" aria-label="返回上一页" title="返回上一页" @click="backPage"><ChevronLeft/></button>
-        <nav class="shell-tabs" role="tablist" aria-label="主导航">
-          <button v-for="tab in navTabs" :key="tab.id" class="shell-tab" :class="{active:activeTab===tab.id}" type="button" role="tab" :aria-selected="activeTab===tab.id" @click="switchTab(tab.id)">
-            <component :is="tab.icon"/><span>{{tab.label}}</span>
-          </button>
-        </nav>
+        <span class="shell-title" aria-hidden="true">XStar · {{titles[page]}}</span>
         <button class="shell-close" type="button" aria-label="关闭" title="关闭 (Esc)" @click="closeShell"><X/></button>
       </header>
-      <div class="shell-body" :data-page="page">
+      <div class="shell-frame">
+        <aside class="shell-sidebar" aria-label="侧边导航">
+          <nav class="shell-tabs" role="tablist" aria-label="主导航">
+            <button v-for="tab in navTabs" :key="tab.id" class="shell-tab" :class="{active:activeTab===tab.id}" type="button" role="tab" :aria-selected="activeTab===tab.id" :aria-label="sidebarCollapsed?tab.label:undefined" :title="sidebarCollapsed?tab.label:undefined" @click="switchTab(tab.id)">
+              <component :is="tab.icon"/><span class="shell-tab-label">{{tab.label}}</span>
+            </button>
+          </nav>
+          <button class="shell-collapse" type="button" :aria-label="sidebarCollapsed?'展开侧栏':'收起侧栏'" :title="sidebarCollapsed?'展开侧栏':'收起侧栏'" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
+            <PanelLeftOpen v-if="sidebarCollapsed"/><PanelLeftClose v-else/>
+            <span>收起侧栏</span>
+          </button>
+        </aside>
+        <div class="shell-body" :data-page="page">
         <div v-if="nestedPage" class="shell-subhead">
           <button v-if="pageHistory.length" class="page-back" aria-label="返回上一页" title="返回上一页" @click="backPage"><ChevronLeft/></button>
           <component :is="pageIcons[page]"/><b>{{titles[page]}}</b>
@@ -673,10 +736,13 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         </div>
         <TodoPage v-else-if="panelOpen&&page==='todo'&&active('todo')"/>
         <p v-else-if="page==='todo'" class="shell-note">待办插件未启用，请前往插件中心启用。</p>
+        <PomodoroPage v-else-if="panelOpen&&page==='pomodoro'&&active('pomodoro')"/>
+        <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
         <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
             @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>
         <p v-if="error" class="shell-error" role="alert">{{error}}</p>
+        </div>
       </div>
     </dialog>
   </Teleport>

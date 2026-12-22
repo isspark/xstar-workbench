@@ -335,7 +335,7 @@ function endCardDragCleanup() {
           <template v-else>
             <header class="widget-head" title="按住标题栏拖动卡片">
               <div class="widget-title">
-                <span class="icon-badge board" :style="{'--c': projectById(card.projectId)?.color || '#818cf8'}"><Columns3/></span>
+                <span class="icon-badge board"><Columns3/></span>
                 <h3>{{ projectById(card.projectId)?.name }}</h3>
                 <p>{{ data.todos.filter(t => t.projectId === card.projectId && !isTaskDone(t)).length }} 项未完成 · {{ data.todos.filter(t => t.projectId === card.projectId).length }} 项</p>
               </div>

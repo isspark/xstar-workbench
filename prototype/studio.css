@@ -149,6 +149,8 @@ body #desk footer .logo{width:var(--size);height:var(--size)}
 body[data-vertical='false'] #desk footer{flex-direction:row;width:max-content;height:auto}
 body[data-vertical='true'] #desk footer{flex-direction:column;height:max-content;width:auto}
 body[data-vertical='false'] #desk footer .launcher{display:grid;place-items:center;margin-left:calc(var(--dock-gap) + 5px - clamp(5px,calc(var(--size) * .24),18px))}
+body[data-dock-logo='1'] #desk footer .launcher,body[data-dock-logo='2'] #desk footer .launcher{margin-left:0}
+body[data-vertical='false'][data-dock-logo='2'] #desk footer .launcher{margin-right:calc(var(--dock-gap) + 5px - clamp(5px,calc(var(--size) * .24),18px))}
 body[data-vertical='true'] #desk footer .launcher{margin-left:0}
 body[data-vertical='false'] #desk footer em{width:1px;height:32px}
 body[data-vertical='true'] #desk footer em{width:32px;height:1px}

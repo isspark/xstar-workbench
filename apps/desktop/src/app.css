@@ -105,18 +105,30 @@ body.native-panel{background:transparent;overflow:hidden}
   --org-menu:#fff;--org-accent:#534691;--org-tint:#7560d21c;
   color:#1f2641;background:linear-gradient(140deg,#f5f2fffa,#fcfcfff5);border-color:#ffffff8c;
 }
-.native-panel .shell-nav{display:flex;align-items:center;gap:10px;flex:none;min-height:56px;padding:0 12px 0 18px;border-bottom:1px solid var(--start-rule);background:color-mix(in srgb,currentColor 4%,transparent);cursor:move;user-select:none}
+.native-panel .shell-nav{display:flex;align-items:center;gap:10px;flex:none;min-height:52px;padding:0 12px 0 18px;border-bottom:1px solid var(--start-rule);background:color-mix(in srgb,currentColor 4%,transparent);cursor:move;user-select:none}
 .native-panel .shell-brand{display:flex;align-items:center;gap:9px;flex:none;min-width:0}
 .native-panel .shell-logo{display:grid;place-items:center}
 .native-panel .shell-logo .logo{width:24px;height:24px;color:var(--start-accent)}
 .native-panel .shell-brand b{font-size:15px;letter-spacing:.02em;white-space:nowrap}
-.native-panel .shell-tabs{display:flex;align-items:center;gap:4px;min-width:0;margin-left:10px;overflow:auto;scrollbar-width:none}
+.native-panel .shell-title{flex:1;min-width:0;text-align:center;font-size:12px;letter-spacing:.04em;color:var(--start-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.native-panel .shell-frame{display:flex;flex:1;min-height:0;min-width:0}
+.native-panel .shell-sidebar{flex:none;width:188px;display:flex;flex-direction:column;gap:8px;padding:14px 10px 12px;border-right:1px solid var(--start-rule);background:color-mix(in srgb,currentColor 2.5%,transparent);overflow:hidden;transition:width .18s ease,padding .18s ease}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-sidebar{width:62px;padding-inline:8px}
+.native-panel .shell-tabs{display:flex;flex-direction:column;align-items:stretch;gap:4px;flex:1;min-height:0;min-width:0;overflow:auto;scrollbar-width:none}
 .native-panel .shell-tabs::-webkit-scrollbar{display:none}
-.native-panel .shell-tab{display:flex;align-items:center;gap:7px;padding:8px 13px;border-radius:10px;font-size:13px;color:var(--start-muted);white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
-.native-panel .shell-tab svg{width:16px;height:16px}
+.native-panel .shell-tab{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;min-height:38px;padding:9px 11px;border-radius:10px;font-size:13px;color:var(--start-muted);white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
+.native-panel .shell-tab svg{width:17px;height:17px;flex:none}
+.native-panel .shell-tab-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .native-panel .shell-tab:hover{background:var(--start-hover);color:inherit}
 .native-panel .shell-tab.active{background:var(--start-soft);color:var(--start-accent);font-weight:600}
-.native-panel .shell-tab:focus-visible,.native-panel .shell-back:focus-visible,.native-panel .shell-close:focus-visible{outline:2px solid var(--start-accent);outline-offset:-2px}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-tab{justify-content:center;padding-inline:0}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-tab-label{display:none}
+.native-panel .shell-collapse{display:flex;align-items:center;gap:10px;flex:none;min-height:36px;padding:8px 11px;border-radius:10px;color:var(--start-muted);cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+.native-panel .shell-collapse:hover{background:var(--start-hover);color:var(--start-accent)}
+.native-panel .shell-collapse svg{width:17px;height:17px;flex:none}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-collapse{justify-content:center;padding-inline:0}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-collapse span{display:none}
+.native-panel .shell-tab:focus-visible,.native-panel .shell-collapse:focus-visible,.native-panel .shell-back:focus-visible,.native-panel .shell-close:focus-visible{outline:2px solid var(--start-accent);outline-offset:-2px}
 .native-panel .shell-back{margin-left:2px;padding:7px;border-radius:9px;color:var(--start-muted);cursor:pointer}
 .native-panel .shell-back:hover{background:var(--start-hover);color:var(--start-accent)}
 .native-panel .shell-close{margin-left:auto;flex:none;padding:8px;border-radius:9px;color:var(--start-muted);cursor:pointer}
