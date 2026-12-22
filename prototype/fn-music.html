@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XStar · 飞牛音乐原型</title>
+  <link rel="stylesheet" href="fn-music.css">
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="音乐导航">
+      <div class="brand-lockup">
+        <div class="brand-mark"><span></span><span></span><span></span></div>
+        <div><strong>XSTAR</strong><small>DESKTOP MUSIC</small></div>
+      </div>
+      <button class="server-card" id="serverButton" type="button" aria-label="打开飞牛音乐连接设置">
+        <span class="server-status"><i></i></span>
+        <span class="server-copy"><b>飞牛音乐</b><small><span id="serverHost">xstar-life.fnos.net</span></small></span>
+        <svg aria-hidden="true"><use href="#chevron"></use></svg>
+      </button>
+      <nav class="main-nav" aria-label="主导航">
+        <p class="nav-label">音乐空间</p>
+        <button class="nav-item active" data-view="library" type="button"><svg><use href="#library"></use></svg><span>音乐库</span><em>248</em></button>
+        <button class="nav-item" data-view="search" type="button"><svg><use href="#search"></use></svg><span>搜索音乐</span></button>
+        <button class="nav-item" data-view="favorites" type="button"><svg><use href="#heart"></use></svg><span>我喜欢的</span></button>
+        <p class="nav-label nav-label-spaced">我的歌单</p>
+        <button class="nav-item playlist-item" type="button"><span class="playlist-dot violet"></span><span>深夜回响</span><em>36</em></button>
+        <button class="nav-item playlist-item" type="button"><span class="playlist-dot cyan"></span><span>通勤精选</span><em>24</em></button>
+        <button class="nav-item playlist-item" type="button"><span class="playlist-dot amber"></span><span>无损收藏</span><em>18</em></button>
+        <button class="new-playlist" id="newPlaylist" type="button"><svg><use href="#plus"></use></svg>新建歌单</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="sync-note"><span class="sync-icon"><svg><use href="#cloud"></use></svg></span><span><b>已同步</b><small>刚刚更新 · 248 首歌曲</small></span></div>
+        <button class="sidebar-action" id="openSettings" type="button"><svg><use href="#settings"></use></svg><span>连接设置</span></button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="breadcrumb"><span>XStar 音乐</span><svg><use href="#chevron"></use></svg><b id="pageTitle">音乐库</b></div>
+        <div class="top-actions">
+          <button class="icon-button" id="refreshButton" type="button" aria-label="刷新音乐库" title="刷新音乐库"><svg><use href="#refresh"></use></svg></button>
+          <button class="profile-button" type="button"><span class="avatar">X</span><span class="profile-copy"><b>xstar-temp</b><small>飞牛音乐用户</small></span><svg><use href="#chevron"></use></svg></button>
+        </div>
+      </header>
+
+      <section class="hero-row">
+        <div>
+          <p class="eyebrow"><span class="live-dot"></span> 飞牛音乐 · 远程曲库</p>
+          <h1 id="heroTitle">你的音乐库</h1>
+          <p class="hero-subtitle" id="heroSubtitle">从飞牛音乐同步的 248 首歌曲，随时开始播放。</p>
+        </div>
+        <div class="hero-actions">
+          <button class="secondary-button" id="shuffleButton" type="button"><svg><use href="#shuffle"></use></svg>随机播放</button>
+          <button class="primary-button" id="syncButton" type="button"><svg><use href="#sync"></use></svg><span>同步音乐库</span></button>
+        </div>
+      </section>
+
+      <section class="content-grid">
+        <div class="library-panel panel">
+          <div class="panel-head">
+            <div class="segmented" role="tablist" aria-label="音乐内容筛选">
+              <button class="segment active" data-filter="all" role="tab" type="button">全部歌曲 <span>248</span></button>
+              <button class="segment" data-filter="recent" role="tab" type="button">最近添加 <span>12</span></button>
+              <button class="segment" data-filter="hires" role="tab" type="button">Hi-Res <span>64</span></button>
+            </div>
+            <div class="list-actions">
+              <label class="search-box"><svg><use href="#search"></use></svg><input id="trackSearch" type="search" placeholder="搜索歌名、歌手或专辑" aria-label="搜索歌名、歌手或专辑"></label>
+              <button class="icon-button small" type="button" aria-label="列表设置"><svg><use href="#sliders"></use></svg></button>
+            </div>
+          </div>
+          <div class="table-head"><span>#</span><span>歌曲</span><span>专辑</span><span>音质</span><span>时长</span><span></span></div>
+          <div class="track-list" id="trackList"></div>
+          <div class="list-footer"><span id="resultCount">显示 8 首歌曲</span><button type="button" id="loadMore">加载更多 <svg><use href="#arrow"></use></svg></button></div>
+        </div>
+
+        <aside class="side-column">
+          <section class="now-panel panel">
+            <div class="mini-head"><span>正在播放</span><button type="button" aria-label="更多播放选项"><svg><use href="#more"></use></svg></button></div>
+            <div class="now-art" id="nowArt"><div class="art-shine"></div><span class="art-symbol">◒</span><span class="art-label">FN MUSIC<br><b>LOSSLESS</b></span></div>
+            <div class="now-meta"><h2 id="nowTitle">银河漫游指南</h2><p id="nowArtist">告五人 <span>·</span> 带我去找夜生活</p></div>
+            <div class="waveform" aria-label="播放进度"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="time-row"><span id="currentTime">01:42</span><span>04:18</span></div>
+            <div class="player-controls"><button type="button" aria-label="随机播放"><svg><use href="#shuffle"></use></svg></button><button type="button" aria-label="上一首"><svg><use href="#previous"></use></svg></button><button class="play-button" id="playButton" type="button" aria-label="播放"><svg><use href="#play"></use></svg></button><button type="button" aria-label="下一首"><svg><use href="#next"></use></svg></button><button type="button" aria-label="循环播放"><svg><use href="#repeat"></use></svg></button></div>
+            <div class="volume-row"><svg><use href="#volume"></use></svg><input type="range" min="0" max="100" value="72" aria-label="音量"></div>
+          </section>
+          <section class="lyrics-panel panel">
+            <div class="mini-head"><span>歌词</span><button type="button" id="lyricsMore">展开 <svg><use href="#expand"></use></svg></button></div>
+            <div class="lyrics-list" id="lyricsList"><p>我穿过城市的灯火</p><p class="current">银河漫游指南</p><p>带我去找夜生活</p><p>在每一个失眠的夜晚</p><p>我们交换一颗星球</p></div>
+          </section>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <div class="bottom-player-shadow"></div>
+  <footer class="global-player" aria-label="全局播放控制">
+    <div class="player-song"><div class="tiny-art">◒</div><div><b id="footerTitle">银河漫游指南</b><small id="footerArtist">告五人</small></div><button type="button" aria-label="添加到我喜欢的"><svg><use href="#heart"></use></svg></button></div>
+    <div class="global-controls"><button type="button" aria-label="上一首"><svg><use href="#previous"></use></svg></button><button class="global-play" id="globalPlay" type="button" aria-label="播放"><svg><use href="#play"></use></svg></button><button type="button" aria-label="下一首"><svg><use href="#next"></use></svg></button></div>
+    <div class="global-progress"><span>01:42</span><input type="range" min="0" max="100" value="39" aria-label="歌曲进度"><span>04:18</span></div>
+    <div class="global-extra"><button type="button" aria-label="播放列表"><svg><use href="#queue"></use></svg><span>8</span></button><button type="button" aria-label="音量"><svg><use href="#volume"></use></svg></button></div>
+  </footer>
+
+  <dialog id="settingsDialog">
+    <div class="dialog-head"><div><p class="eyebrow">飞牛音乐</p><h2>连接设置</h2></div><button class="icon-button" id="closeSettings" type="button" aria-label="关闭"><svg><use href="#close"></use></svg></button></div>
+    <p class="dialog-intro">配置飞牛音乐服务地址后，XStar 会通过本地安全连接访问你的远程曲库。</p>
+    <form id="settingsForm">
+      <label>服务地址<input id="addressInput" type="url" value="https://xstar-life.fnos.net/music" required></label>
+      <label>用户名<input type="text" value="xstar-temp" autocomplete="username" required></label>
+      <label>密码<div class="password-wrap"><input type="password" value="Temp-13" autocomplete="current-password" required><button type="button" id="togglePassword" aria-label="显示密码"><svg><use href="#eye"></use></svg></button></div></label>
+      <div class="connection-check"><span class="check-icon"><svg><use href="#check"></use></svg></span><span><b>连接正常</b><small>上次测试于刚刚 · 延迟 42 ms</small></span></div>
+      <div class="dialog-actions"><button class="secondary-button" id="testConnection" type="button">测试连接</button><button class="primary-button" type="submit">保存设置</button></div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status"></div>
+  <svg class="icon-defs" aria-hidden="true">
+    <symbol id="library" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 5.5v15M8 7h8M8 11h7"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="heart" viewBox="0 0 24 24"><path d="M20.8 8.8c0 5.4-8.8 10.4-8.8 10.4S3.2 14.2 3.2 8.8A4.7 4.7 0 0 1 12 6.2a4.7 4.7 0 0 1 8.8 2.6Z"/></symbol>
+    <symbol id="cloud" viewBox="0 0 24 24"><path d="M7.5 18h9a4.5 4.5 0 0 0 .5-9A6.5 6.5 0 0 0 4.4 11 3.5 3.5 0 0 0 7.5 18Z"/><path d="m9 14 3 3 3-3m-3 3V10"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17m10-10 1.4-1.4"/><circle cx="12" cy="12" r="4"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.8-3L3 11m0-5v5h5M4 13a8 8 0 0 0 14.8 3L21 13m0 5v-5h-5"/></symbol>
+    <symbol id="shuffle" viewBox="0 0 24 24"><path d="M3 7h3c4.5 0 6 10 10 10h5m-3-3 3 3-3 3M3 17h3c1.2 0 2.2-.8 3-1.8M15 7h1c2 0 3.4 1.4 5 3m-3-3 3-3 3 3"/></symbol>
+    <symbol id="sync" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.2 9A7 7 0 0 1 19.3 7M4.7 17a7 7 0 0 0 13.1-2"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="previous" viewBox="0 0 24 24"><path d="M6 5v14m12-14-8 7 8 7z"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="M18 5v14M6 5l8 7-8 7z"/></symbol>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M17 2l3 3-3 3M4 13V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3m13-1v4a4 4 0 0 1-4 4H4"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m18 0v5h-5"/></symbol>
+    <symbol id="queue" viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h7M18 13v7m-3-3h6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  </svg>
+  <script src="fn-music.js"></script>
+</body>
+</html>

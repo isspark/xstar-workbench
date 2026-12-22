@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue'
-import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,Hexagon,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
+import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,Hexagon,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
 import type {DesktopMode} from './resident'
 import TrayPanel from './TrayPanel.vue'
 
@@ -17,12 +17,51 @@ const categories={desktop:['桌面与外观',Monitor],dock:['Dock 与任务栏',
 const tab=ref<keyof typeof categories>(props.safe?'system':'desktop')
 const modes={desktop:['完整桌面','显示壁纸、组件和 Windows 桌面文件。'],wallpaper:['壁纸和组件','只显示壁纸和组件，保留分组中的文件。'],widgets:['透明组件','使用 Windows 桌面，空白区域可点击穿透。']}
 const keyHelp={'Ctrl+Alt+Space':'全局搜索','Ctrl+Alt+X':'开始','Ctrl+Alt+S':'设置','Ctrl+Alt+R':'恢复系统任务栏'}
-const art:Record<string,[typeof Monitor,string]>={dock:[PanelBottom,'#87bcff'],apps:[Layers,'#b49aff'],clock:[Clock3,'#ffba82'],monitor:[Activity,'#5cd9bb'],ai:[Sparkles,'#ef9be6'],todo:[ListTodo,'#7dd3fc'],pomodoro:[Timer,'#ff9b86'],opencode:[SquareTerminal,'#9bb6ff'],codex:[Hexagon,'#81d9ee']}
+const art:Record<string,[typeof Monitor,string]>={dock:[PanelBottom,'#87bcff'],apps:[Layers,'#b49aff'],clock:[Clock3,'#ffba82'],monitor:[Activity,'#5cd9bb'],ai:[Sparkles,'#ef9be6'],todo:[ListTodo,'#7dd3fc'],pomodoro:[Timer,'#ff9b86'],fnmusic:[Music2,'#78dce6'],opencode:[SquareTerminal,'#9bb6ff'],codex:[Hexagon,'#81d9ee']}
 const filter=ref('全部'),query=ref('')
 const filters=['全部','已启用','未启用']
 const enabled=computed(()=>props.plugins.filter(p=>p.enabled).length)
 const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.enabled===(filter.value==='已启用'))&&
   `${p.name} ${p.description}`.toLowerCase().includes(query.value.trim().toLowerCase())))
+const PREF_DEFAULT=204,PREF_MIN=152,PREF_MAX=320
+const clampPrefWidth=(value:number)=>Math.max(PREF_MIN,Math.min(PREF_MAX,Math.round(value)))
+const prefWidth=ref(clampPrefWidth(Number(localStorage.getItem('xstar-settings-sidebar-width'))||PREF_DEFAULT))
+const prefResizing=ref(false)
+function savePrefWidth(){localStorage.setItem('xstar-settings-sidebar-width',String(prefWidth.value))}
+function startPrefResize(e:PointerEvent){
+  if(e.button!==0||!e.isPrimary)return
+  e.preventDefault()
+  const handle=e.currentTarget as HTMLElement
+  const startX=e.clientX,startWidth=prefWidth.value,pointerId=e.pointerId
+  prefResizing.value=true
+  document.body.classList.add('resizing-sidebar')
+  handle.setPointerCapture(pointerId)
+  const move=(event:PointerEvent)=>{
+    if(event.pointerId!==pointerId)return
+    prefWidth.value=clampPrefWidth(startWidth+event.clientX-startX)
+  }
+  const end=(event:PointerEvent)=>{
+    if(event.pointerId!==pointerId)return
+    handle.removeEventListener('pointermove',move)
+    handle.removeEventListener('pointerup',end)
+    handle.removeEventListener('pointercancel',end)
+    if(handle.hasPointerCapture(pointerId))handle.releasePointerCapture(pointerId)
+    prefResizing.value=false
+    document.body.classList.remove('resizing-sidebar')
+    savePrefWidth()
+  }
+  handle.addEventListener('pointermove',move)
+  handle.addEventListener('pointerup',end)
+  handle.addEventListener('pointercancel',end)
+}
+function resetPrefWidth(){prefWidth.value=PREF_DEFAULT;savePrefWidth()}
+function resizePrefBy(delta:number){prefWidth.value=clampPrefWidth(prefWidth.value+delta);savePrefWidth()}
+function prefResizeKey(e:KeyboardEvent){
+  if(e.key==='ArrowLeft'){resizePrefBy(-16);e.preventDefault()}
+  else if(e.key==='ArrowRight'){resizePrefBy(16);e.preventDefault()}
+  else if(e.key==='Home'){prefWidth.value=PREF_MIN;savePrefWidth();e.preventDefault()}
+  else if(e.key==='End'){prefWidth.value=PREF_MAX;savePrefWidth();e.preventDefault()}
+}
 </script>
 
 <template>
@@ -46,13 +85,14 @@ const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.e
     </div>
     <div class="catalog-bottom">官方插件 · 已启用 {{enabled}} / {{plugins.length}}<button @click="emit('page','settings')"><Settings/>设置</button></div>
   </div>
-  <div v-else class="center preferences">
+  <div v-else class="center preferences" :style="{'--pref-sidebar-width':prefWidth+'px'}">
     <div class="pref-sidebar">
       <template v-for="([label,icon],id) in categories" :key="id">
         <button v-if="!safe||id==='system'" :aria-pressed="tab===id" @click="tab=id"><component :is="icon"/>{{label}}</button>
       </template>
       <button @click="emit('page','plugins')"><Blocks/>插件中心<ChevronRight/></button>
     </div>
+    <div class="pref-resizer" :class="{dragging:prefResizing}" role="separator" aria-orientation="vertical" aria-label="调整设置侧边栏宽度" :aria-valuenow="prefWidth" :aria-valuemin="PREF_MIN" :aria-valuemax="PREF_MAX" tabindex="0" title="拖动调整侧边栏宽度，双击恢复默认" @pointerdown="startPrefResize" @dblclick="resetPrefWidth" @keydown="prefResizeKey"></div>
     <div class="pref-scroll" :key="tab">
       <div class="pref-title">{{categories[tab][0]}}</div>
       <template v-if="tab==='desktop'">
@@ -116,11 +156,22 @@ const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.e
 .switch-track::before{content:'';width:14px;height:14px;background:white;border-radius:100%}
 [aria-checked=true] .switch-track{background:var(--org-accent)}
 [aria-checked=true] .switch-track::before{margin-left:auto;background:var(--knob)}
-.preferences{display:grid;grid-template-columns:204px minmax(0,1fr)}
+.preferences{position:relative;display:grid;grid-template-columns:var(--pref-sidebar-width,204px) minmax(0,1fr)}
 .pref-sidebar{display:flex;flex-direction:column;gap:4px;padding:18px 12px;background:var(--surface);border-right:1px solid var(--org-line);overflow:auto}
-.pref-sidebar button{justify-content:start;padding:12px;gap:12px}
+.pref-sidebar button{position:relative;justify-content:start;padding:11px 12px;gap:12px;color:color-mix(in srgb,currentColor 78%,transparent);transition:background .15s,color .15s,box-shadow .15s}
+.pref-sidebar button svg{color:color-mix(in srgb,currentColor 65%,transparent);transition:color .15s}
 .pref-sidebar button:last-child{margin-top:auto;color:var(--org-muted)}
-.pref-sidebar svg:last-child,.pref-box svg:last-child,.pref-box kbd{margin-left:auto;color:var(--org-muted)}
+.pref-sidebar button:last-child svg{color:inherit}
+.pref-sidebar button:hover{background:var(--hover);color:inherit}
+.pref-sidebar button:hover svg{color:inherit}
+.pref-sidebar button:last-child:hover{color:inherit}
+.pref-sidebar button[aria-pressed=true]{background:linear-gradient(135deg,color-mix(in srgb,var(--org-accent) 20%,transparent),color-mix(in srgb,var(--org-accent) 8%,transparent));color:var(--org-accent);font-weight:600;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--org-accent) 26%,transparent),0 8px 18px -14px color-mix(in srgb,var(--accent) 70%,transparent)}
+.pref-sidebar button[aria-pressed=true] svg{color:var(--org-accent)}
+.pref-sidebar button[aria-pressed=true]::before{content:'';position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--org-accent);box-shadow:0 0 10px color-mix(in srgb,var(--accent) 60%,transparent)}
+.pref-sidebar svg:last-child:not(:first-child),.pref-box svg:last-child,.pref-box kbd{margin-left:auto;color:var(--org-muted)}
+.pref-resizer{position:absolute;top:0;bottom:0;left:calc(var(--pref-sidebar-width,204px) - 4px);width:9px;z-index:4;display:flex;align-items:center;justify-content:center;cursor:col-resize;touch-action:none;outline:none}
+.pref-resizer::after{content:'';width:3px;height:38px;border-radius:99px;background:color-mix(in srgb,var(--org-muted) 38%,transparent);transition:background .15s,height .15s}
+.pref-resizer:hover::after,.pref-resizer:focus-visible::after,.pref-resizer.dragging::after{background:var(--org-accent);height:56px}
 .pref-scroll,.catalog-scroll{overflow:auto;scrollbar-color:var(--org-line) transparent;scrollbar-width:thin;min-height:0}
 .pref-scroll{padding:26px clamp(18px,4vw,44px);width:min(100%,820px);justify-self:center}
 .pref-title{font-size:20px;font-weight:600;margin:0 0 20px}
@@ -160,7 +211,7 @@ const results=computed(()=>props.plugins.filter(p=>(filter.value==='全部'||p.e
 .catalog-bottom{border-top:1px solid var(--org-line);padding:8px 22px;color:var(--org-muted);font-size:13px}
 .safe-notice{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 15px;margin-bottom:16px;border:1px solid color-mix(in srgb,#f4c56a 42%,var(--org-line));border-radius:15px;background:color-mix(in srgb,#f4c56a 10%,transparent)}.safe-notice>div{display:grid;gap:4px;min-width:0}.safe-notice b{color:#ffd98a;font-size:14px}.safe-notice span{color:var(--org-muted);font-size:12px}.safe-notice button{flex:none;background:color-mix(in srgb,#f4c56a 16%,transparent);color:#ffd98a;border:1px solid color-mix(in srgb,#f4c56a 34%,transparent)}
 .catalog-bottom button{margin-left:auto}.no-results{display:grid;justify-items:center;gap:16px;margin-top:12vh;color:var(--org-muted)}
-@media(max-width:690px){.preferences{display:flex;flex-direction:column}.pref-sidebar{flex-direction:row;flex:none;padding:7px;border:0;scrollbar-width:thin}.pref-sidebar button{font-size:13px;padding:9px 11px;gap:6px}.catalog-tools{padding:12px}.catalog-scroll{padding-inline:12px}.catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.catalog article{padding:12px}.pref-scroll{padding-block:16px}}
+@media(max-width:690px){.preferences{display:flex;flex-direction:column}.pref-resizer{display:none}.pref-sidebar{flex-direction:row;flex:none;padding:7px;border:0;scrollbar-width:thin}.pref-sidebar button{font-size:13px;padding:9px 11px;gap:6px}.pref-sidebar button[aria-pressed=true]::before{display:none}.catalog-tools{padding:12px}.catalog-scroll{padding-inline:12px}.catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.catalog article{padding:12px}.pref-scroll{padding-block:16px}}
 @media(max-width:580px){.pref-sidebar button{flex:1;justify-content:center;padding:9px 6px}.pref-sidebar button svg{display:none}.pref-sidebar button:last-child{margin-top:0}.pref-sidebar{gap:2px}}
 @media(prefers-reduced-motion:reduce){.native-panel *{transition:none!important;animation:none!important}}
 </style>

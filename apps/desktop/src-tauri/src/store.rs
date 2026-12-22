@@ -8,10 +8,10 @@ pub type R<T=()> = Result<T,String>;
 pub const WIDGETS:[&str;6]=["dock","apps","clock","monitor","ai","todo"];
 // Safe mode hides every desktop surface, including optional plugins that are
 // not part of the default profile.
-pub const SAFE_HIDDEN:[&str;7]=["dock","apps","clock","monitor","ai","todo","pomodoro"];
+pub const SAFE_HIDDEN:[&str;8]=["dock","apps","clock","monitor","ai","todo","pomodoro","fnmusic"];
 pub const TOOLS:[&str;2]=["opencode","codex"];
 pub const TODO_LIMIT:usize=4*1024*1024;
-pub const CATALOG:[(&str,&str,&str);9]=[
+pub const CATALOG:[(&str,&str,&str);10]=[
  ("dock","Dock 任务栏","显示快捷栏、启动已固定的程序"),
  ("apps","应用分组","显示和启动已添加的应用"),
  ("clock","桌面时钟","读取本机时间"),
@@ -19,6 +19,7 @@ pub const CATALOG:[(&str,&str,&str);9]=[
  ("ai","AI 工作空间","保存所选目录和最近启动记录"),
  ("todo","待办事项","按项目和自定义状态管理待办，支持桌面列表与项目泳道卡片"),
  ("pomodoro","番茄时钟","专注与休息计时，支持桌面卡片和面板计时器"),
+ ("fnmusic","飞牛音乐","连接飞牛音乐远程曲库，浏览、搜索和播放音乐"),
  ("opencode","OpenCode","依赖 AI 工作空间，启动已授权的 opencode.exe"),
  ("codex","Codex","依赖 AI 工作空间，启动已授权的 codex.exe")];
 pub fn package(id:&str)->R<Vec<u8>>{
@@ -111,7 +112,7 @@ impl Config {
   "install"=>{if self.enabled.contains_key(id)&&!self.blocked.iter().any(|x|x==id){return Err("已安装相同版本".into())}if id=="apps"{self.init_cards()}self.blocked.retain(|v|v!=id);self.enabled.insert(id.into(),true);},
  "enable"|"disable"=>{self.enabled.insert(id.into(),op=="enable");},
  "remove"=>{self.enabled.remove(id);self.blocked.retain(|v|v!=id);self.hidden.retain(|v|v!=id);self.positions.remove(id);
-   match id{"monitor"=>self.interval=2,"dock"=>self.pins.clear(),"apps"=>{self.groups.clear();self.app_groups=None;self.cards=None},"ai"=>{self.projects.clear();self.recent.clear()},_=>{self.tools.remove(id);self.recent.retain(|(_,t)|t!=id)}}},
+    match id{"monitor"=>self.interval=2,"dock"=>self.pins.clear(),"apps"=>{self.groups.clear();self.app_groups=None;self.cards=None},"ai"=>{self.projects.clear();self.recent.clear()},"fnmusic"=>{},_=>{self.tools.remove(id);self.recent.retain(|(_,t)|t!=id)}}},
  _=>return Err("不支持的操作".into())} Ok(())
  }
 }
@@ -179,7 +180,7 @@ pub struct Host(pub Mutex<Store>);
 impl Store{
  pub fn open(path:&Path,safe:bool)->R<Self>{
  let db=Connection::open(path).map_err(|_|"数据库打开失败")?;
- db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS pomodoro(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
+  db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS pomodoro(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS fnmusic_settings(id INTEGER PRIMARY KEY CHECK(id=1),address TEXT NOT NULL,username TEXT NOT NULL,password TEXT NOT NULL DEFAULT '',token TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS fnmusic_tracks(guid TEXT PRIMARY KEY,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,quality TEXT NOT NULL,duration_ms INTEGER NOT NULL DEFAULT 0,cover_id TEXT);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
  let failures:i32=db.query_row("SELECT attempts FROM startup",[],|r|r.get(0)).map_err(|_|"启动记录损坏")?;
  db.execute("UPDATE startup SET attempts=attempts+1",[]).map_err(|_|"无法写入启动记录")?;
  use rusqlite::OptionalExtension;
@@ -240,7 +241,8 @@ impl Store{
   Some((id,"remove"))=>{
    tx.execute("DELETE FROM packages WHERE id=?",[id]).map_err(|_|err)?;
    if id=="todo"{tx.execute("DELETE FROM todo",[]).map_err(|_|err)?;}
-   if id=="pomodoro"{tx.execute("DELETE FROM pomodoro",[]).map_err(|_|err)?;}
+    if id=="pomodoro"{tx.execute("DELETE FROM pomodoro",[]).map_err(|_|err)?;}
+    if id=="fnmusic"{tx.execute("DELETE FROM fnmusic_settings",[]).map_err(|_|err)?;tx.execute("DELETE FROM fnmusic_tracks",[]).map_err(|_|err)?;}
   },_=>()}
  tx.execute("INSERT OR REPLACE INTO settings VALUES(1,?)",[serde_json::to_string(&next).map_err(|_|err)?]).map_err(|_|err)?;
  tx.commit().map_err(|_|err)?;self.cfg=next;
@@ -294,8 +296,9 @@ fn load_pomodoro(db:&Connection)->pomodoro::Runtime{
   assert_eq!(store.cfg.pins.len(),6);
   let cards=store.cfg.cards.as_ref().unwrap();
   assert_eq!(cards.len(),1);assert_eq!(cards[0].name,"默认分组");assert!(cards[0].apps.is_empty());
-  assert!(CATALOG.iter().filter(|(id,_,_)|*id!="pomodoro").all(|(id,_,_)|store.cfg.active(id)));
+  assert!(CATALOG.iter().filter(|(id,_,_)|*id!="pomodoro"&&*id!="fnmusic").all(|(id,_,_)|store.cfg.active(id)));
   assert!(!store.cfg.enabled.contains_key("pomodoro"));
+  assert!(!store.cfg.enabled.contains_key("fnmusic"));
   let mut next=store.cfg.clone();
   next.plugin("dock","remove").unwrap();
   store.commit(next,Some(("dock","remove"))).unwrap();
@@ -370,10 +373,28 @@ fn load_pomodoro(db:&Connection)->pomodoro::Runtime{
   assert_eq!(count,0);
   assert_eq!(store.pomodoro.settings.work_min,25);
  }
- #[test]fn pomodoro_is_installed_from_catalog_without_becoming_a_default_widget(){
+  #[test]fn pomodoro_is_installed_from_catalog_without_becoming_a_default_widget(){
   assert!(CATALOG.iter().any(|(id,_,_)|*id=="pomodoro"));
   assert!(!WIDGETS.contains(&"pomodoro"));
   assert!(SAFE_HIDDEN.contains(&"pomodoro"));
-  assert_eq!(identify(&package("pomodoro").unwrap()).unwrap(),"pomodoro");
+   assert_eq!(identify(&package("pomodoro").unwrap()).unwrap(),"pomodoro");
+  }
+  #[test]fn fnmusic_is_available_without_becoming_a_default_widget(){
+   assert!(CATALOG.iter().any(|(id,_,_)|*id=="fnmusic"));
+   assert!(!WIDGETS.contains(&"fnmusic"));
+   assert!(SAFE_HIDDEN.contains(&"fnmusic"));
+   assert_eq!(identify(&package("fnmusic").unwrap()).unwrap(),"fnmusic");
+   let mut store=Store::open(Path::new(":memory:"),false).unwrap();
+   store.db.execute("INSERT INTO fnmusic_tracks(guid,title,artist,album,quality,duration_ms,cover_id) VALUES('g1','T','A','B','标准',1000,NULL)",[]).unwrap();
+   store.db.execute("INSERT INTO fnmusic_settings(id,address,username,password,token,updated_at) VALUES(1,'https://nas.example/music','u','p','t',1)",[]).unwrap();
+   let mut cfg=store.cfg.clone();cfg.plugin("fnmusic","install").unwrap();
+   store.commit(cfg,Some(("fnmusic","install"))).unwrap();
+   assert!(store.cfg.active("fnmusic"));
+   let mut cfg=store.cfg.clone();cfg.plugin("fnmusic","disable").unwrap();
+   store.commit(cfg,Some(("fnmusic","disable"))).unwrap();
+   assert!(!store.cfg.active("fnmusic"));
+   let mut cfg=store.cfg.clone();cfg.plugin("fnmusic","remove").unwrap();
+   store.commit(cfg,Some(("fnmusic","remove"))).unwrap();
+   assert!(!store.cfg.enabled.contains_key("fnmusic"));
+  }
  }
-}

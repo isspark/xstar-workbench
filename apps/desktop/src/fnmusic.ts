@@ -1,0 +1,408 @@
+import {computed, ref} from 'vue'
+import {invoke} from '@tauri-apps/api/core'
+import {listen} from '@tauri-apps/api/event'
+import {getCurrentWindow} from '@tauri-apps/api/window'
+
+export type FnTrack = {
+  id: string
+  title: string
+  artist: string
+  album: string
+  quality: string
+  duration: string
+  duration_ms?: number
+  cover: number
+}
+type ApiTrack = {guid: string; title: string; artist: string; album: string; quality: string; duration_ms: number; cover_id?: string}
+type PlayMode = 'list'|'shuffle'|'single'
+type SyncedState = {
+  currentIndex: number
+  currentId?: string
+  playing: boolean
+  volume: number
+  progress: number
+  timeMs: number
+  durationMs: number
+  lyrics: string
+  playMode: PlayMode
+}
+type ChannelMessage =
+  | {type: 'state'; ownerId: string; state: SyncedState}
+  | {type: 'settings'; volume?: number; playMode?: PlayMode}
+  | {type: 'sync-request'}
+
+function windowId() {
+  try {
+    const label = getCurrentWindow().label || 'window'
+    return `${label}:${Math.random().toString(36).slice(2, 8)}`
+  } catch {
+    return `window:${Math.random().toString(36).slice(2, 8)}`
+  }
+}
+
+const WINDOW_ID = windowId()
+const tracks = ref<FnTrack[]>([])
+const currentIndex = ref(0)
+const playing = ref(false)
+const volume = ref(72)
+const progress = ref(0)
+const connected = ref(false)
+const syncedAt = ref('尚未同步')
+const address = ref('')
+const configured = ref(false)
+const busy = ref(false)
+const lyrics = ref('')
+const playMode = ref<PlayMode>('list')
+const timeMs = ref(0)
+const durationMs = ref(0)
+const current = computed(() => tracks.value[currentIndex.value])
+
+let libraryLoaded = false
+let pendingRemoteState: SyncedState | undefined
+let playbackOwnerId: string | null = null
+let loadedTrackId: string | null = null
+let lyricTrackId: string | null = null
+const audio = typeof Audio !== 'undefined' ? new Audio() : null
+
+const CHANNEL_NAME = 'xstar-fnmusic'
+let channel: BroadcastChannel | undefined
+
+function ownsPlayback() {
+  return playbackOwnerId === WINDOW_ID
+}
+
+function post(message: ChannelMessage) {
+  try { channel?.postMessage(message) } catch { /* channel closed */ }
+}
+
+function snapshot(): SyncedState {
+  return {
+    currentIndex: currentIndex.value,
+    currentId: current.value?.id,
+    playing: playing.value,
+    volume: volume.value,
+    progress: progress.value,
+    timeMs: timeMs.value,
+    durationMs: durationMs.value,
+    lyrics: lyrics.value,
+    playMode: playMode.value,
+  }
+}
+
+function broadcastState() {
+  if (!ownsPlayback()) return
+  post({type: 'state', ownerId: WINDOW_ID, state: snapshot()})
+}
+
+function broadcastSettings(patch: {volume?: number; playMode?: PlayMode}) {
+  post({type: 'settings', ...patch})
+}
+
+function silenceLocalAudio() {
+  if (!audio) return
+  if (audio.getAttribute('src')) {
+    audio.pause()
+    audio.removeAttribute('src')
+    audio.load()
+  } else if (!audio.paused) {
+    audio.pause()
+  }
+  loadedTrackId = null
+}
+
+function resolvePendingCurrent() {
+  const state = pendingRemoteState
+  if (!state || !tracks.value.length) return
+  const byId = state.currentId ? tracks.value.findIndex(track => track.id === state.currentId) : -1
+  const index = byId >= 0 ? byId : Math.max(0, Math.min(state.currentIndex, tracks.value.length - 1))
+  currentIndex.value = index
+  pendingRemoteState = undefined
+}
+
+function applyRemoteState(ownerId: string, state: SyncedState) {
+  if (ownerId === WINDOW_ID) return
+  if (playbackOwnerId !== ownerId) {
+    playbackOwnerId = ownerId
+    silenceLocalAudio()
+  } else if (loadedTrackId) {
+    silenceLocalAudio()
+  }
+  pendingRemoteState = state
+  playing.value = state.playing
+  volume.value = state.volume
+  progress.value = state.progress
+  timeMs.value = state.timeMs
+  durationMs.value = state.durationMs
+  lyrics.value = state.lyrics
+  playMode.value = state.playMode
+  if (tracks.value.length) resolvePendingCurrent()
+}
+
+function applySettings(message: {volume?: number; playMode?: PlayMode}) {
+  if (typeof message.volume === 'number') {
+    volume.value = Math.max(0, Math.min(100, Math.round(message.volume)))
+    if (audio) audio.volume = volume.value / 100
+  }
+  if (message.playMode === 'list' || message.playMode === 'shuffle' || message.playMode === 'single') {
+    playMode.value = message.playMode
+  }
+}
+
+function formatDuration(value: number) {
+  const seconds = Math.max(0, Math.round(value / 1000))
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+function toTrack(track: ApiTrack, index: number): FnTrack {
+  return {id: track.guid, title: track.title, artist: track.artist, album: track.album, quality: track.quality, duration: formatDuration(track.duration_ms), duration_ms: track.duration_ms, cover: index % 6}
+}
+
+async function hydrateTracks(list: ApiTrack[]) {
+  tracks.value = list.map(toTrack)
+  if (!tracks.value.some((_, index) => index === currentIndex.value)) currentIndex.value = 0
+  libraryLoaded = true
+  resolvePendingCurrent()
+  if (ownsPlayback()) broadcastState()
+}
+
+async function startLocalTrack(track: FnTrack, startMs: number) {
+  if (!audio) return
+  audio.pause()
+  audio.src = await invoke<string>('fnmusic_stream_url', {guid: track.id})
+  loadedTrackId = track.id
+  audio.volume = volume.value / 100
+  if (startMs > 0) {
+    await new Promise<void>((resolve, reject) => {
+      const applySeek = () => {
+        const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : startMs / 1000
+        audio.currentTime = Math.min(startMs / 1000, Math.max(0, duration - 0.15))
+      }
+      const cleanup = () => {
+        audio.removeEventListener('loadedmetadata', onMeta)
+        audio.removeEventListener('error', onError)
+      }
+      const onMeta = () => {
+        cleanup()
+        try { applySeek(); resolve() } catch (error) { reject(error) }
+      }
+      const onError = () => {
+        cleanup()
+        reject(new Error('音频加载失败'))
+      }
+      audio.addEventListener('loadedmetadata', onMeta)
+      audio.addEventListener('error', onError)
+      if (audio.readyState >= 1) {
+        cleanup()
+        try { applySeek(); resolve() } catch (error) { reject(error) }
+      }
+    })
+  }
+  await audio.play()
+}
+
+async function play(index = currentIndex.value, startMs = 0) {
+  if (!tracks.value.length) return
+  playbackOwnerId = WINDOW_ID
+  currentIndex.value = Math.max(0, Math.min(index, tracks.value.length - 1))
+  const track = tracks.value[currentIndex.value]
+  const trackChanged = loadedTrackId !== track.id
+  timeMs.value = startMs
+  durationMs.value = track.duration_ms || 0
+  progress.value = durationMs.value > 0 ? Math.min(100, startMs / durationMs.value * 100) : 0
+  if (trackChanged) lyrics.value = ''
+  broadcastState()
+  try {
+    await startLocalTrack(track, startMs)
+    if (lyricTrackId !== track.id) {
+      lyrics.value = (await invoke<{content: string}>('fnmusic_lyrics', {guid: track.id})).content
+      lyricTrackId = track.id
+      broadcastState()
+    }
+  } catch (error) {
+    playing.value = false
+    loadedTrackId = null
+    broadcastState()
+    throw error
+  }
+}
+
+async function resumePlayback() {
+  const track = current.value
+  if (!track) return
+  playbackOwnerId = WINDOW_ID
+  if (audio && loadedTrackId === track.id && audio.getAttribute('src')) {
+    audio.volume = volume.value / 100
+    try {
+      await audio.play()
+      broadcastState()
+    } catch (error) {
+      playing.value = false
+      broadcastState()
+      throw error
+    }
+    return
+  }
+  await play(currentIndex.value, timeMs.value)
+}
+
+async function toggle() {
+  if (playing.value) {
+    const wasOwner = ownsPlayback()
+    playbackOwnerId = WINDOW_ID
+    playing.value = false
+    if (wasOwner && audio && !audio.paused) audio.pause()
+    else if (!wasOwner) silenceLocalAudio()
+    broadcastState()
+    return
+  }
+  try { await resumePlayback() } catch { playing.value = false; broadcastState() }
+}
+
+function advancePlayback(mode: PlayMode) {
+  if (!tracks.value.length) return
+  if (mode === 'single') {
+    void play(currentIndex.value).catch(() => { playing.value = false; loadedTrackId = null; broadcastState() })
+    return
+  }
+  const nextIndex = mode === 'shuffle' ? Math.floor(Math.random() * tracks.value.length) : (currentIndex.value + 1) % tracks.value.length
+  void play(nextIndex).catch(() => { playing.value = false; loadedTrackId = null; broadcastState() })
+}
+
+async function next() {
+  advancePlayback(playMode.value)
+}
+
+async function previous() {
+  if (!tracks.value.length) return
+  void play((currentIndex.value - 1 + tracks.value.length) % tracks.value.length).catch(() => { playing.value = false; loadedTrackId = null; broadcastState() })
+}
+
+async function shuffle() {
+  if (!tracks.value.length) return
+  playMode.value = 'shuffle'
+  broadcastSettings({playMode: 'shuffle'})
+  void play(Math.floor(Math.random() * tracks.value.length)).catch(() => { playing.value = false; loadedTrackId = null; broadcastState() })
+}
+
+function cyclePlayMode() {
+  const nextMode: PlayMode = playMode.value === 'list' ? 'shuffle' : playMode.value === 'shuffle' ? 'single' : 'list'
+  playMode.value = nextMode
+  broadcastSettings({playMode: nextMode})
+  if (ownsPlayback()) broadcastState()
+}
+
+function setVolume(value: number) {
+  const nextVolume = Math.max(0, Math.min(100, Math.round(value)))
+  volume.value = nextVolume
+  if (audio) audio.volume = nextVolume / 100
+  broadcastSettings({volume: nextVolume})
+  if (ownsPlayback()) broadcastState()
+}
+
+async function loadLibrary() {
+  const list = await invoke<ApiTrack[]>('fnmusic_library')
+  await hydrateTracks(list)
+  return tracks.value
+}
+
+async function loadConfig() {
+  const config = await invoke<{address: string; username: string; configured: boolean; synced_at?: number; track_count: number}>('fnmusic_get_config')
+  address.value = config.address
+  configured.value = config.configured
+  syncedAt.value = config.synced_at ? new Date(config.synced_at * 1000).toLocaleString('zh-CN') : '尚未同步'
+  if (config.configured || config.track_count) await loadLibrary()
+  return config
+}
+
+async function saveConnection(value: string, username: string, password: string) {
+  const config = await invoke<{address: string; configured: boolean}>('fnmusic_save_config', {address: value, username, password})
+  address.value = config.address
+  configured.value = config.configured
+  connected.value = false
+}
+
+async function testConnection(form: {address: string; username: string; password: string}) {
+  const result = await invoke<string>('fnmusic_test_connection', form)
+  connected.value = true
+  return result
+}
+
+async function sync() {
+  busy.value = true
+  try {
+    const result = await invoke<{tracks: ApiTrack[]; synced_at: number}>('fnmusic_sync_library')
+    await hydrateTracks(result.tracks)
+    syncedAt.value = new Date(result.synced_at * 1000).toLocaleString('zh-CN')
+    connected.value = true
+    return result
+  } finally {
+    busy.value = false
+  }
+}
+
+if (audio) {
+  audio.preload = 'auto'
+  audio.volume = volume.value / 100
+  audio.addEventListener('timeupdate', () => {
+    if (!ownsPlayback()) return
+    timeMs.value = audio.currentTime * 1000
+    if (audio.duration && Number.isFinite(audio.duration)) {
+      durationMs.value = audio.duration * 1000
+      progress.value = audio.currentTime / audio.duration * 100
+    }
+    broadcastState()
+  })
+  audio.addEventListener('play', () => {
+    if (!ownsPlayback()) return
+    playing.value = true
+    broadcastState()
+  })
+  audio.addEventListener('pause', () => {
+    if (!ownsPlayback()) return
+    playing.value = false
+    broadcastState()
+  })
+  audio.addEventListener('ended', () => {
+    if (!ownsPlayback()) return
+    playing.value = false
+    broadcastState()
+    advancePlayback(playMode.value)
+  })
+  audio.addEventListener('error', () => {
+    if (!ownsPlayback()) return
+    playing.value = false
+    broadcastState()
+  })
+}
+
+if (typeof BroadcastChannel !== 'undefined') {
+  channel = new BroadcastChannel(CHANNEL_NAME)
+  channel.onmessage = event => {
+    const message = event.data as ChannelMessage
+    if (!message) return
+    if (message.type === 'state') {
+      applyRemoteState(message.ownerId, message.state)
+    } else if (message.type === 'settings') {
+      applySettings(message)
+    } else if (message.type === 'sync-request') {
+      if (ownsPlayback()) broadcastState()
+    }
+  }
+  post({type: 'sync-request'})
+}
+
+if (typeof window !== 'undefined' && !(window as typeof window & {__fnMusicListener__?: boolean}).__fnMusicListener__) {
+  (window as typeof window & {__fnMusicListener__?: boolean}).__fnMusicListener__ = true
+  void listen('fnmusic-library-changed', () => { void loadLibrary().catch(() => {}) })
+}
+
+export function useFnMusic() {
+  const currentTime = computed(() => {
+    if (!current.value) return '00:00'
+    if (durationMs.value > 0) return formatDuration(timeMs.value)
+    const total = current.value.duration.split(':').reduce((n, part) => n * 60 + Number(part), 0)
+    const seconds = Math.round(total * progress.value / 100)
+    return formatDuration(seconds * 1000)
+  })
+  return {tracks, currentIndex, current, playing, volume, progress, lyrics, playMode, connected, configured, busy, syncedAt, address, currentTime, libraryLoaded, play, toggle, next, previous, shuffle, cyclePlayMode, setVolume, sync, saveConnection, loadConfig, loadLibrary, testConnection}
+}

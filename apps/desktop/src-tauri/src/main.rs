@@ -14,7 +14,8 @@ mod toast;
 mod notification_dock;
 mod notification_panel;
 mod dock_popup;
-mod pomodoro;
+ mod pomodoro;
+mod fnmusic;
 use std::{fs,path::PathBuf,process::Command,sync::{Mutex,OnceLock},time::{Duration,Instant}};
  use serde::{Deserialize,Serialize};
  use serde_json::Value;
@@ -531,5 +532,6 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|a
   notify::notification_snapshot,notify::notification_hide,notify::notification_click,notify::notification_dismiss,notify::notification_clear,notify::notification_set_dnd,notify::notification_set_toast,notify::toast_status,notify::toast_request_access,notify::notification_dock_state,
   notification_dock::notification_dock_resize,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
- notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout
+  notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout,
+  fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url
  ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{toast::shutdown();tray::stop();}})}

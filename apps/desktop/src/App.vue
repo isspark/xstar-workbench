@@ -2,7 +2,7 @@
 import {computed,nextTick,onMounted,onUnmounted,ref,watch,type Component} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
-import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,ListTodo,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,X,AppWindow} from 'lucide-vue-next'
+import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,ListTodo,Music2,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,X,AppWindow} from 'lucide-vue-next'
 import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
@@ -18,6 +18,8 @@ import TodoDesktop from './TodoDesktop.vue'
 import TodoPage from './TodoPage.vue'
 import PomodoroDesktop from './PomodoroDesktop.vue'
 import PomodoroPage from './PomodoroPage.vue'
+import FnMusicDesktop from './FnMusicDesktop.vue'
+import FnMusicPage from './FnMusicPage.vue'
 import {applyTodoRoute} from './todo'
 import {usePomodoro} from './usePomodoro'
 import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
@@ -57,10 +59,10 @@ type Gpu={name:string;usage?:number;temperature?:number;memory_used:number;memor
 type Metric={cpu:number;memory_used:number;memory_total:number;gpus:Gpu[];temperatures:Temperature[]}
 type ChartSeries={key:string;label:string;title?:string;value?:number;data:number[]}
 type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean}
-const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
-const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,plugins:Blocks,settings:Settings,windows:AppWindow}
+const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',fnmusic:'音乐管理',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
+const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,fnmusic:Music2,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
-type MainTab='launcher'|'studio'|'group'|'todo'|'pomodoro'|'plugins'|'settings'
+type MainTab='launcher'|'studio'|'group'|'todo'|'pomodoro'|'fnmusic'|'plugins'|'settings'
 type NavTab={id:MainTab;label:string;icon:Component}
 const baseTabs:NavTab[]=[
   {id:'launcher',label:'开始',icon:Layers},
@@ -73,15 +75,55 @@ const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), quiet=ref(false)
 const active=(id:string)=>plugins.value.some(p=>p.id===id&&p.enabled)&&!hidden.value.includes(id)
 const pomodoro=usePomodoro()
 const sidebarCollapsed=ref(localStorage.getItem('xstar-sidebar')==='collapsed')
+const SIDEBAR_DEFAULT=188,SIDEBAR_MIN=148,SIDEBAR_MAX=320
+const clampSidebarWidth=(value:number)=>Math.max(SIDEBAR_MIN,Math.min(SIDEBAR_MAX,Math.round(value)))
+const sidebarWidth=ref(clampSidebarWidth(Number(localStorage.getItem('xstar-sidebar-width'))||SIDEBAR_DEFAULT))
+const sidebarResizing=ref(false)
+function saveSidebarWidth(){localStorage.setItem('xstar-sidebar-width',String(sidebarWidth.value))}
 function toggleSidebar(){
   sidebarCollapsed.value=!sidebarCollapsed.value
   localStorage.setItem('xstar-sidebar',sidebarCollapsed.value?'collapsed':'expanded')
+}
+function startSidebarResize(e:PointerEvent){
+  if(e.button!==0||!e.isPrimary||sidebarCollapsed.value)return
+  e.preventDefault()
+  const handle=e.currentTarget as HTMLElement
+  const startX=e.clientX,startWidth=sidebarWidth.value,pointerId=e.pointerId
+  sidebarResizing.value=true
+  document.body.classList.add('resizing-sidebar')
+  handle.setPointerCapture(pointerId)
+  const move=(event:PointerEvent)=>{
+    if(event.pointerId!==pointerId)return
+    sidebarWidth.value=clampSidebarWidth(startWidth+event.clientX-startX)
+  }
+  const end=(event:PointerEvent)=>{
+    if(event.pointerId!==pointerId)return
+    handle.removeEventListener('pointermove',move)
+    handle.removeEventListener('pointerup',end)
+    handle.removeEventListener('pointercancel',end)
+    if(handle.hasPointerCapture(pointerId))handle.releasePointerCapture(pointerId)
+    sidebarResizing.value=false
+    document.body.classList.remove('resizing-sidebar')
+    saveSidebarWidth()
+  }
+  handle.addEventListener('pointermove',move)
+  handle.addEventListener('pointerup',end)
+  handle.addEventListener('pointercancel',end)
+}
+function resetSidebarWidth(){sidebarWidth.value=SIDEBAR_DEFAULT;saveSidebarWidth()}
+function resizeSidebarBy(delta:number){sidebarWidth.value=clampSidebarWidth(sidebarWidth.value+delta);saveSidebarWidth()}
+function sidebarResizeKey(e:KeyboardEvent){
+  if(e.key==='ArrowLeft'){resizeSidebarBy(-16);e.preventDefault()}
+  else if(e.key==='ArrowRight'){resizeSidebarBy(16);e.preventDefault()}
+  else if(e.key==='Home'){sidebarWidth.value=SIDEBAR_MIN;saveSidebarWidth();e.preventDefault()}
+  else if(e.key==='End'){sidebarWidth.value=SIDEBAR_MAX;saveSidebarWidth();e.preventDefault()}
 }
 const navTabs=computed<NavTab[]>(()=>{
   const tabs:NavTab[]=[...baseTabs]
   const optional:NavTab[]=[]
   if(active('todo'))optional.push({id:'todo',label:'待办管理',icon:ListTodo})
   if(active('pomodoro'))optional.push({id:'pomodoro',label:'番茄时钟',icon:Timer})
+  if(active('fnmusic'))optional.push({id:'fnmusic',label:'音乐管理',icon:Music2})
   tabs.splice(3,0,...optional)
   return tabs
 })
@@ -650,8 +692,10 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         <button class="card-grip" aria-label="调整 AI 卡片大小"></button>
       </section>
       <i v-if="active('ai')" aria-hidden="true" class="card-space"></i>
-      <PomodoroDesktop v-if="active('pomodoro')" :quiet="quiet" @open-page="openPage('pomodoro')"/>
-      <i v-if="active('pomodoro')" aria-hidden="true" class="card-space"></i>
+       <PomodoroDesktop v-if="active('pomodoro')" :quiet="quiet" @open-page="openPage('pomodoro')"/>
+       <i v-if="active('pomodoro')" aria-hidden="true" class="card-space"></i>
+       <FnMusicDesktop v-if="active('fnmusic')" :quiet="quiet" @open-page="openPage('fnmusic')"/>
+       <i v-if="active('fnmusic')" aria-hidden="true" class="card-space"></i>
     </div>
   </main>
    <footer v-if="active('dock')&&!barEnabled&&!desktopDockWindow" aria-label="Dock" @pointerdown="beginPress" @pointerup="cancelPress" @pointercancel="cancelPress" @pointerleave="cancelPress" @pointermove="movePress" @click.capture="consumePress" @contextmenu.prevent="menu()" @mouseenter="focusDock">
@@ -678,7 +722,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
    <button v-else-if="!barEnabled&&!desktopDockWindow" class="fallback" data-action="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @click="toggleLauncher" v-html="brand"></button>
   </template>
   <Teleport v-if="isPanel" to="body">
-    <dialog ref="modal" class="app-shell" :class="{'sidebar-collapsed':sidebarCollapsed}" :data-page="page" aria-label="XStar" @close="closed" @cancel="cancelPage" @mousedown="drag">
+    <dialog ref="modal" class="app-shell" :class="{'sidebar-collapsed':sidebarCollapsed}" :style="{'--shell-sidebar-width':sidebarWidth+'px'}" :data-page="page" aria-label="XStar" @close="closed" @cancel="cancelPage" @mousedown="drag">
       <i v-for="edge in edges" :key="edge" class="resize-edge" :data-edge="edge" aria-hidden="true" @mousedown.left.stop.prevent="native.startResizeDragging(edge).catch(report)"></i>
       <header class="shell-nav">
         <div class="shell-brand" aria-hidden="true"><span class="shell-logo" v-html="brand"></span><b>XStar</b></div>
@@ -698,6 +742,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
             <span>收起侧栏</span>
           </button>
         </aside>
+        <div v-if="!sidebarCollapsed" class="shell-resizer" :class="{dragging:sidebarResizing}" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" :aria-valuenow="sidebarWidth" :aria-valuemin="SIDEBAR_MIN" :aria-valuemax="SIDEBAR_MAX" tabindex="0" title="拖动调整侧边栏宽度，双击恢复默认" @pointerdown="startSidebarResize" @dblclick="resetSidebarWidth" @keydown="sidebarResizeKey"></div>
         <div class="shell-body" :data-page="page">
         <div v-if="nestedPage" class="shell-subhead">
           <button v-if="pageHistory.length" class="page-back" aria-label="返回上一页" title="返回上一页" @click="backPage"><ChevronLeft/></button>
@@ -736,8 +781,10 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         </div>
         <TodoPage v-else-if="panelOpen&&page==='todo'&&active('todo')"/>
         <p v-else-if="page==='todo'" class="shell-note">待办插件未启用，请前往插件中心启用。</p>
-        <PomodoroPage v-else-if="panelOpen&&page==='pomodoro'&&active('pomodoro')"/>
-        <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
+         <PomodoroPage v-else-if="panelOpen&&page==='pomodoro'&&active('pomodoro')"/>
+         <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
+         <FnMusicPage v-else-if="panelOpen&&page==='fnmusic'&&active('fnmusic')"/>
+         <p v-else-if="page==='fnmusic'" class="shell-note">飞牛音乐插件未启用，请前往插件中心启用。</p>
         <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
             @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>

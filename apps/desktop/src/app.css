@@ -80,6 +80,8 @@ body[data-layout='2'] #desk .left :is(section[data-card],.card-space):nth-of-typ
 body[data-layout='4'] #desk section.placed{position:fixed}
 @media(max-width:950px){body:not(.editing) #desk main [data-index].placed{transform:translate(var(--frame-x),var(--frame-y))!important}}
 body.adjusting,body.adjusting *{user-select:none;cursor:grabbing!important}
+body.resizing-sidebar,body.resizing-sidebar *{user-select:none;cursor:col-resize!important}
+body.resizing-sidebar .native-panel .shell-sidebar{transition:none}
 body.adjusting #desk section.dragging{z-index:5}
 body.native-panel{background:transparent;overflow:hidden}
 .native-panel:not(.editing) #stage{display:none}
@@ -111,17 +113,23 @@ body.native-panel{background:transparent;overflow:hidden}
 .native-panel .shell-logo .logo{width:24px;height:24px;color:var(--start-accent)}
 .native-panel .shell-brand b{font-size:15px;letter-spacing:.02em;white-space:nowrap}
 .native-panel .shell-title{flex:1;min-width:0;text-align:center;font-size:12px;letter-spacing:.04em;color:var(--start-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.native-panel .shell-frame{display:flex;flex:1;min-height:0;min-width:0}
-.native-panel .shell-sidebar{flex:none;width:188px;display:flex;flex-direction:column;gap:8px;padding:14px 10px 12px;border-right:1px solid var(--start-rule);background:color-mix(in srgb,currentColor 2.5%,transparent);overflow:hidden;transition:width .18s ease,padding .18s ease}
+.native-panel .shell-frame{position:relative;display:flex;flex:1;min-height:0;min-width:0}
+.native-panel .shell-sidebar{flex:none;width:var(--shell-sidebar-width,188px);display:flex;flex-direction:column;gap:8px;padding:14px 10px 12px;border-right:1px solid var(--start-rule);background:color-mix(in srgb,currentColor 2.5%,transparent);overflow:hidden;transition:width .18s ease,padding .18s ease}
 .native-panel dialog.app-shell.sidebar-collapsed .shell-sidebar{width:62px;padding-inline:8px}
 .native-panel .shell-tabs{display:flex;flex-direction:column;align-items:stretch;gap:4px;flex:1;min-height:0;min-width:0;overflow:auto;scrollbar-width:none}
 .native-panel .shell-tabs::-webkit-scrollbar{display:none}
-.native-panel .shell-tab{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;min-height:38px;padding:9px 11px;border-radius:10px;font-size:13px;color:var(--start-muted);white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
+.native-panel .shell-tab{position:relative;display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;min-height:40px;padding:9px 11px;border-radius:11px;font-size:13px;color:var(--start-muted);white-space:nowrap;cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
 .native-panel .shell-tab svg{width:17px;height:17px;flex:none}
 .native-panel .shell-tab-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .native-panel .shell-tab:hover{background:var(--start-hover);color:inherit}
-.native-panel .shell-tab.active{background:var(--start-soft);color:var(--start-accent);font-weight:600}
-.native-panel dialog.app-shell.sidebar-collapsed .shell-tab{justify-content:center;padding-inline:0}
+.native-panel .shell-tab.active{background:linear-gradient(135deg,color-mix(in srgb,var(--start-accent) 20%,transparent),color-mix(in srgb,var(--start-accent) 8%,transparent));color:var(--start-accent);font-weight:600;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--start-accent) 26%,transparent)}
+.native-panel .shell-tab.active::before{content:'';position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:3px;background:var(--start-accent);box-shadow:0 0 10px color-mix(in srgb,var(--accent) 55%,transparent)}
+.native-panel .shell-resizer{position:absolute;top:0;bottom:0;left:calc(var(--shell-sidebar-width,188px) - 4px);width:9px;z-index:4;display:flex;align-items:center;justify-content:center;cursor:col-resize;touch-action:none;outline:none}
+.native-panel .shell-resizer::after{content:'';width:3px;height:38px;border-radius:99px;background:color-mix(in srgb,var(--start-muted) 38%,transparent);transition:background .15s,height .15s}
+.native-panel .shell-resizer:hover::after,.native-panel .shell-resizer:focus-visible::after,.native-panel .shell-resizer.dragging::after{background:var(--start-accent);height:56px}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-tab{position:relative;justify-content:center;padding-inline:0;border-radius:9px}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-tab.active{background:transparent;color:var(--start-accent);box-shadow:none}
+.native-panel dialog.app-shell.sidebar-collapsed .shell-tab.active::before{content:none}
 .native-panel dialog.app-shell.sidebar-collapsed .shell-tab-label{display:none}
 .native-panel .shell-collapse{display:flex;align-items:center;gap:10px;flex:none;min-height:36px;padding:8px 11px;border-radius:10px;color:var(--start-muted);cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
 .native-panel .shell-collapse:hover{background:var(--start-hover);color:var(--start-accent)}
