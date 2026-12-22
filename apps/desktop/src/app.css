@@ -65,7 +65,7 @@ body.widgets-only:not(.editing) { background:transparent }
 #desk h3 span,.group-apps button>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .group-apps,.card-body{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .group-apps{max-height:32vh;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px 0;align-content:start}
-.placed .group-apps{max-height:none;grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
+.placed .group-apps,[data-placed] .group-apps{max-height:none;grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
 .group-apps button{min-width:0}.group-apps .app{flex:none}
 .group-apps button.empty-card-add{grid-column:1/-1;flex-direction:row;border:1px dashed var(--line);padding:14px;gap:6px;font-size:13px}
 .empty-card-add svg{color:var(--accent)}
@@ -74,15 +74,15 @@ body.widgets-only:not(.editing) { background:transparent }
 #desk section:is(:hover,:focus-within) .card-grip,.moving #desk .card-grip{opacity:.8}
 body[data-layout='4'] #desk section[data-card]{position:absolute}
 .card-space{display:none;pointer-events:none}
-body:not([data-layout='4']) .placed+.card-space{display:block;height:var(--slot-height,230px)}
-body[data-layout='2'] #desk .placed+.card-space{grid-row:2}
+body:not([data-layout='4']) :is(.placed,[data-placed])+.card-space{display:block;height:var(--slot-height,230px)}
+body[data-layout='2'] #desk :is(.placed,[data-placed])+.card-space{grid-row:2}
 body[data-layout='2'] #desk .left :is(section[data-card],.card-space):nth-of-type(n+3){grid-row:auto}
-body[data-layout='4'] #desk section.placed{position:fixed}
-@media(max-width:950px){body:not(.editing) #desk main [data-index].placed{transform:translate(var(--frame-x),var(--frame-y))!important}}
+body[data-layout='4'] #desk section.placed,body[data-layout='4'] #desk section[data-placed]{position:fixed}
+@media(max-width:950px){body:not(.editing) #desk main [data-index].placed,body:not(.editing) #desk main [data-index][data-placed]{transform:translate(var(--frame-x),var(--frame-y))!important}}
 body.adjusting,body.adjusting *{user-select:none;cursor:grabbing!important}
 body.resizing-sidebar,body.resizing-sidebar *{user-select:none;cursor:col-resize!important}
 body.resizing-sidebar .native-panel .shell-sidebar{transition:none}
-body.adjusting #desk section.dragging{z-index:5}
+body.adjusting #desk section.dragging,body.adjusting #desk section[data-dragging]{z-index:5}
 body.native-panel{background:transparent;overflow:hidden}
 .native-panel:not(.editing) #stage{display:none}
 .native-panel.editing{background:#101119}

@@ -74,10 +74,10 @@ function place(t){
   const free=t.layout===4
  screenEl.classList.remove('moving');screenEl.classList.toggle('snap',snap)
  for(const [el,i] of blocks()){
-  el.dataset.index=i;el.classList.toggle('selected',i===selected)
+  el.dataset.index=i;el.classList.toggle('selected',i===selected);el.toggleAttribute('data-selected',i===selected)
   const frame=t.frames?.[frameKey(t,el)]
   let [x,y,k]=position(t,i)
-  el.classList.toggle('placed',!!frame)
+  el.classList.toggle('placed',!!frame);el.toggleAttribute('data-placed',!!frame)
   if(frame){
    const [left,top,width,height,slotHeight]=frame
    const slot=el.nextElementSibling
@@ -265,7 +265,7 @@ stage.onpointerdown=e=>{
  e.preventDefault();stage.setPointerCapture(e.pointerId);selected=+el.dataset.index
  drag={el,x:e.clientX,y:e.clientY,old:draft||s.theme,box:measure(el),resize,pointer:e.pointerId}
  if(draft)draw()
- else {document.body.classList.add('adjusting');el.classList.add('dragging')}
+ else {document.body.classList.add('adjusting');el.classList.add('dragging');el.dataset.dragging='true'}
 }
 stage.onpointermove=e=>{
  if(!drag||drag.pointer!==e.pointerId)return
@@ -278,7 +278,7 @@ stage.onpointermove=e=>{
 }
 function finishDrag(e,cancel=false){
  if(!drag||drag.pointer!==e.pointerId)return
- const {el,old,next}=drag;drag=null;document.body.classList.remove('adjusting');el.classList.remove('dragging')
+ const {el,old,next}=drag;drag=null;document.body.classList.remove('adjusting');el.classList.remove('dragging');delete el.dataset.dragging
  if(draft){if(cancel)draft=old;else remember(old);draw()}
  else if(!cancel&&next)desktopChange(next);else theme()
 }

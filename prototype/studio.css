@@ -75,7 +75,7 @@ body[data-layout='4'][data-dock='2'] #desk main{margin-left:108px}body[data-layo
 .editing #desk .quiet{visibility:visible}.editing #desk section .app{max-width:46px}
 .editing[data-layout='4'] #desk main{height:calc(100cqh - 104px)}.editing[data-layout='4'] #desk #clock{margin:0}
 .editing #screen.moving [data-index]{pointer-events:auto;cursor:grab;user-select:none;touch-action:none}.moving [data-index] *{pointer-events:none}
-.moving .selected{outline:3px solid var(--accent);outline-offset:4px;z-index:1}.moving.snap main{background-image:radial-gradient(#fff7 1px,transparent 1px);background-size:2% 2%}
+.moving .selected,.moving [data-selected]{outline:3px solid var(--accent);outline-offset:4px;z-index:1}.moving.snap main{background-image:radial-gradient(#fff7 1px,transparent 1px);background-size:2% 2%}
 #workshop{--ui:#b6a4ff;--hair:#ffffff1a;--muted:#a8aabb;position:fixed;z-index:3;inset:0;display:grid;grid-template-rows:64px minmax(0,1fr);background:radial-gradient(ellipse at 8% 0,#2a2450,transparent 52%),#131420;color:#f4f5ff;font:14px 'Segoe UI','Microsoft Yahei',sans-serif;pointer-events:auto}
 /* The author display above beats the UA [hidden] rule, so the empty closed
    workshop used to stay as a full-screen overlay on the desktop. */
@@ -133,8 +133,8 @@ h4{display:flex;align-items:center;justify-content:space-between;margin:22px 0 1
 body.components-clear #desk section,
 body.components-clear #desk .todo-app .todo-widget.glass{background:transparent!important;box-shadow:none!important;backdrop-filter:none!important}
 body.components-clear #desk h3{background:transparent!important}
-body #desk main [data-index].placed{position:fixed!important;margin:0!important;max-width:100%;max-height:100%;z-index:2;grid-area:auto!important}
-body #desk main #clock.placed{position:fixed!important;margin:0;grid-area:auto;white-space:nowrap}
+body #desk main [data-index].placed,body #desk main [data-index][data-placed]{position:fixed!important;margin:0!important;max-width:100%;max-height:100%;z-index:2;grid-area:auto!important}
+body #desk main #clock.placed,body #desk main #clock[data-placed]{position:fixed!important;margin:0;grid-area:auto;white-space:nowrap}
 .editing #screen.moving [data-index] .card-grip{pointer-events:auto;cursor:nwse-resize}
 #workshop .widget-list button{white-space:normal;overflow-wrap:anywhere}
 .widget-list+.picks{margin-top:12px}
