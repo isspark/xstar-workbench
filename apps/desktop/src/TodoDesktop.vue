@@ -6,7 +6,7 @@ import {
 } from 'lucide-vue-next'
 import TodoModals from './TodoModals.vue'
 import {
-  CARD_MIN_SIZE, clampAllWidgets, columnTasks, dueInfo, dueTextShort,
+  CARD_MIN_SIZE, clampAllWidgets, columnTasks, dueInfo, dueTextShort, fmtDate,
   isTaskDone, priorityLabel, projectById, sortWidgetTasks, statusOf, useTodo,
   type TodoTask, type TodoWidget,
 } from './todo'
@@ -239,6 +239,9 @@ function boardTasks(projectId: string, statusId: string) {
 function taskDue(task: TodoTask) {
   return dueTextShort(task, false)
 }
+function taskStart(task: TodoTask) {
+  return task.startDate ? fmtDate(task.startDate) : ''
+}
 function taskOverdue(task: TodoTask) {
   return !!(task.dueDate && dueInfo(task, false)?.cls === 'overdue')
 }
@@ -316,6 +319,7 @@ function endCardDragCleanup() {
                     <div class="w-meta">
                       <span v-if="card.projectId === 'all'" class="w-tag"><i :style="{'--c': projectById(task.projectId)?.color || '#94a3b8'}"/>{{ projectById(task.projectId)?.name }}</span>
                       <span class="w-tag"><i :style="{'--c': statusOf(task)?.color || '#94a3b8'}"/>{{ statusOf(task)?.name }}</span>
+                      <span v-if="taskStart(task)" class="w-tag">{{ taskStart(task) }} 开始</span>
                       <span v-if="taskDue(task)" class="w-tag" :class="{'w-overdue': taskOverdue(task)}">{{ taskDue(task) }}</span>
                     </div>
                   </div>
@@ -372,6 +376,7 @@ function endCardDragCleanup() {
                       <div class="task-text">
                         <div class="task-title">{{ task.title }}</div>
                         <div class="task-meta">
+                          <span v-if="taskStart(task)" class="chip start"><CalendarDays/>{{ taskStart(task) }} 开始</span>
                           <span v-if="dueInfo(task, status.isDone)" class="chip due" :class="dueInfo(task, status.isDone)?.cls"><CalendarDays/>{{ dueInfo(task, status.isDone)?.label }}</span>
                           <span v-if="task.priority !== 'none'" class="chip prio" :class="task.priority"><Flag/>{{ priorityLabel(task.priority) }}</span>
                         </div>

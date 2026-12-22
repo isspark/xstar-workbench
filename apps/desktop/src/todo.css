@@ -42,6 +42,20 @@
   --todo-backdrop: rgba(4,6,20,.64);
   --todo-backdrop-confirm: rgba(4,6,20,.55);
   --todo-lift-shadow: rgba(2,4,18,.24);
+  --todo-pop-border: rgba(255,255,255,.16);
+  --todo-pop-shadow: 0 20px 52px rgba(2,4,18,.58);
+  --todo-pop-hover: rgba(255,255,255,.075);
+  --todo-pop-active: rgba(129,140,248,.22);
+  --todo-pop-active-border: rgba(129,140,248,.5);
+  --todo-pop-divider: rgba(255,255,255,.09);
+  --todo-pop-empty: rgba(226,232,255,.5);
+  --todo-cal-hover: rgba(255,255,255,.08);
+  --todo-cal-outside: rgba(226,232,255,.3);
+  --todo-cal-today-bg: rgba(129,140,248,.16);
+  --todo-cal-today-ring: rgba(129,140,248,.62);
+  --todo-cal-today-ink: #c7d2ff;
+  --todo-field-icon: rgba(226,232,255,.72);
+  --todo-field-icon-hover: #dbe3ff;
   color: var(--ink);
   font: 14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -77,6 +91,20 @@
   --todo-backdrop: rgba(30,36,72,.34);
   --todo-backdrop-confirm: rgba(30,36,72,.28);
   --todo-lift-shadow: rgba(31,41,72,.14);
+  --todo-pop-border: rgba(31,41,72,.16);
+  --todo-pop-shadow: 0 20px 48px rgba(20,28,60,.2);
+  --todo-pop-hover: rgba(31,41,72,.055);
+  --todo-pop-active: rgba(79,70,199,.12);
+  --todo-pop-active-border: rgba(79,70,199,.36);
+  --todo-pop-divider: rgba(31,41,72,.1);
+  --todo-pop-empty: rgba(31,41,72,.5);
+  --todo-cal-hover: rgba(31,41,72,.065);
+  --todo-cal-outside: rgba(31,41,72,.32);
+  --todo-cal-today-bg: rgba(79,70,199,.12);
+  --todo-cal-today-ring: rgba(79,70,199,.45);
+  --todo-cal-today-ink: #4f46c7;
+  --todo-field-icon: rgba(31,41,72,.55);
+  --todo-field-icon-hover: #4f46c7;
 }
 .todo-app *{box-sizing:border-box}
 .todo-app :is(h1,h2,h3,h4,p){margin:0}
@@ -129,9 +157,8 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .modal{background:var(--todo-modal-bg);color:var(--ink);border:1px solid var(--line-strong)}
 .todo-app .modal-backdrop{pointer-events:auto}
 .todo-app .confirm-backdrop{z-index:95}
-.todo-app select{color:var(--ink)}
+.todo-app select{color:var(--ink);background-color:var(--todo-surface-2)}
 .todo-app select option{background:var(--todo-solid);color:var(--ink)}
-[data-style='2'] .todo-app select{background-color:#fff;color:#202542}
 [data-style='2'] .todo-app .modal{box-shadow:0 30px 80px rgba(20,28,60,.24)}
 .todo-app .modal-backdrop{background:var(--todo-backdrop)}
 .todo-app .modal-backdrop.confirm-backdrop{background:var(--todo-backdrop-confirm)}
@@ -184,7 +211,7 @@ body.card-resizing{cursor:nwse-resize}
 }
 .todo-app input::placeholder, .todo-app textarea::placeholder{color:var(--faint)}
 .todo-app input:focus, .todo-app select:focus, .todo-app textarea:focus{border-color:rgba(129,140,248,.75);background:var(--todo-surface-3);box-shadow:0 0 0 3px rgba(129,140,248,.14)}
-.todo-app select{background-color:#202446;cursor:pointer}
+.todo-app select{cursor:pointer}
 .todo-app textarea{resize:vertical;min-height:86px;line-height:1.55}
 .todo-app input[type="color"]{
   width:36px;height:34px;padding:2px;border-radius:9px;background:var(--todo-surface-2);cursor:pointer;flex-shrink:0;
@@ -405,6 +432,7 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .chip.prio.medium{color:var(--todo-warn-ink);background:rgba(251,191,36,.13)}
 .todo-app .chip.prio.low{color:var(--todo-info-ink);background:rgba(56,189,248,.13)}
 .todo-app .chip.status .s-dot{width:6px;height:6px;border-radius:50%;background:var(--c);display:inline-block}
+.todo-app .chip.start{color:var(--todo-info-ink);background:rgba(56,189,248,.12)}
 
 /* ============ 列表视图 ============ */
 .todo-app .list-wrap{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;gap:13px}
@@ -415,8 +443,9 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .quick-add > svg{color:var(--todo-accent, #818cf8)}
 .todo-app .quick-add input{border:0;background:transparent;padding:6px 2px;flex:1;min-width:160px;box-shadow:none;font-size:13px}
 .todo-app .quick-add input:focus{box-shadow:none;background:transparent}
-.todo-app .quick-add select{width:auto;max-width:150px;border:0;background:var(--todo-surface-2);padding:6px 9px;font-size:12px;border-radius:9px;box-shadow:none}
-.todo-app .quick-add select:focus{box-shadow:none}
+.todo-app .quick-add .todo-select{width:auto;max-width:150px;flex:none}
+.todo-app .quick-add .todo-select-trigger{border-color:transparent;background:var(--todo-surface-2);padding:6px 9px;min-height:30px;font-size:12px;border-radius:9px}
+.todo-app .quick-add .todo-select-trigger:hover{background:var(--todo-surface-3);border-color:transparent}
 .todo-app .quick-add .btn{padding:7px 12px}
 .todo-app .list-group{background:var(--todo-surface-0);border:1px solid var(--line);border-radius:18px;padding:12px 14px 8px}
 .todo-app .list-group-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:5px}
@@ -546,6 +575,101 @@ body.card-resizing{cursor:nwse-resize}
 }
 .todo-app .priority-pick button:hover{color:var(--ink);background:var(--todo-surface-4)}
 .todo-app .priority-pick button.active{color:var(--ink);background:rgba(129,140,248,.22);border-color:rgba(129,140,248,.45)}
+
+/* ============ 主题化下拉框 / 日期选择器 ============ */
+.todo-app .todo-pop-layer{pointer-events:auto}
+.todo-app .todo-select{position:relative;width:100%;min-width:0}
+.todo-app .todo-select-trigger{
+  display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:9px 11px;
+  border:1px solid var(--line);border-radius:11px;background:var(--todo-surface-2);color:var(--ink);
+  text-align:left;font:inherit;line-height:1.4;cursor:pointer;
+  transition:border-color .15s,background .15s,box-shadow .15s;
+}
+.todo-app .todo-select-trigger:hover{background:var(--todo-surface-3);border-color:var(--line-strong)}
+.todo-app .todo-select.open .todo-select-trigger{border-color:rgba(129,140,248,.75);background:var(--todo-surface-3);box-shadow:0 0 0 3px rgba(129,140,248,.14)}
+.todo-app .todo-select.disabled{opacity:.55}
+.todo-app .todo-select.disabled .todo-select-trigger{cursor:not-allowed}
+.todo-app .select-dot{
+  width:8px;height:8px;border-radius:50%;background:var(--c,var(--todo-accent, #818cf8));flex-shrink:0;
+  box-shadow:0 0 0 2.5px color-mix(in srgb,var(--c,var(--todo-accent, #818cf8)) 18%,transparent);
+}
+.todo-app .select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.todo-app .select-value.placeholder{color:var(--faint)}
+.todo-app .select-done, .todo-app .option-done{
+  font-size:9.5px;font-weight:600;padding:1px 5px;border-radius:5px;color:var(--todo-ok-ink);
+  background:rgba(52,211,153,.14);border:1px solid rgba(52,211,153,.2);white-space:nowrap;flex-shrink:0;
+}
+.todo-app .select-arrow{width:15px;height:15px;flex-shrink:0;color:var(--todo-field-icon);transition:transform .16s,color .16s}
+.todo-app .todo-select.open .select-arrow{transform:rotate(180deg);color:var(--todo-field-icon-hover)}
+.todo-app .todo-select.compact .todo-select-trigger{padding:6px 9px;min-height:30px;font-size:12px;border-radius:9px;gap:6px}
+.todo-app .todo-select.compact .select-value{font-size:12px}
+.todo-app .todo-select.compact .select-arrow{width:13px;height:13px}
+.todo-app .todo-select-panel{
+  position:fixed;z-index:90;display:flex;flex-direction:column;gap:2px;padding:5px;
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  background:var(--todo-pop);border:1px solid var(--todo-pop-border);border-radius:13px;
+  box-shadow:var(--todo-pop-shadow);color:var(--ink);animation:panelIn .14s cubic-bezier(.2,.8,.2,1);
+}
+.todo-app .todo-select-option{
+  display:flex;align-items:center;gap:8px;width:100%;padding:8px 9px;border-radius:9px;
+  font-size:13px;line-height:1.4;text-align:left;color:var(--ink);background:transparent;
+  border:1px solid transparent;transition:background .12s,border-color .12s,color .12s;
+}
+.todo-app .todo-select-option:hover, .todo-app .todo-select-option.active{background:var(--todo-pop-hover)}
+.todo-app .todo-select-option.selected{
+  background:var(--todo-pop-active);border-color:var(--todo-pop-active-border);
+  color:var(--todo-accent-ink);font-weight:600;
+}
+.todo-app .todo-select-option .option-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.todo-app .todo-select-option .option-check{width:14px;height:14px;flex-shrink:0;color:currentColor;stroke-width:2.2}
+.todo-app .todo-select-empty{padding:12px 10px;text-align:center;font-size:12px;color:var(--todo-pop-empty)}
+
+.todo-app .todo-date{position:relative;display:flex;align-items:center;width:100%;min-width:0}
+.todo-app .todo-date-input{cursor:pointer;padding-right:40px!important;text-overflow:ellipsis}
+.todo-app .todo-date.has-value .todo-date-input{padding-right:64px!important}
+.todo-app .todo-date-input::placeholder{color:var(--faint)}
+.todo-app .todo-date-tool{
+  position:absolute;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:8px;
+  display:grid;place-items:center;color:var(--todo-field-icon);transition:background .15s,color .15s;
+}
+.todo-app .todo-date-tool:hover{background:var(--todo-surface-4);color:var(--todo-field-icon-hover)}
+.todo-app .todo-date-tool svg{width:15px;height:15px}
+.todo-app .date-toggle{right:7px}
+.todo-app .date-clear{right:33px;opacity:.8}
+.todo-app .date-clear:hover{opacity:1;color:var(--todo-danger-ink)}
+.todo-app .todo-date.open .date-toggle{color:var(--todo-field-icon-hover)}
+.todo-app .todo-date-panel{
+  position:fixed;z-index:90;padding:12px;border-radius:16px;background:var(--todo-pop);
+  border:1px solid var(--todo-pop-border);box-shadow:var(--todo-pop-shadow);color:var(--ink);
+  animation:panelIn .14s cubic-bezier(.2,.8,.2,1);
+}
+.todo-app .date-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px}
+.todo-app .date-head b{font-size:13px;font-weight:650;letter-spacing:.2px}
+.todo-app .date-nav{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--todo-field-icon);transition:background .15s,color .15s}
+.todo-app .date-nav:hover{background:var(--todo-pop-hover);color:var(--ink)}
+.todo-app .date-nav svg{width:15px;height:15px}
+.todo-app .date-weekdays{display:grid;grid-template-columns:repeat(7,1fr);margin-bottom:4px}
+.todo-app .date-weekdays span{text-align:center;font-size:10.5px;font-weight:600;color:var(--faint);padding:4px 0}
+.todo-app .date-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.todo-app .date-cell{
+  height:34px;border-radius:9px;display:grid;place-items:center;font-size:12.5px;
+  font-variant-numeric:tabular-nums;color:var(--ink);transition:background .12s,color .12s,box-shadow .12s;
+}
+.todo-app .date-cell:hover{background:var(--todo-cal-hover)}
+.todo-app .date-cell.other{color:var(--todo-cal-outside)}
+.todo-app .date-cell.today{background:var(--todo-cal-today-bg);color:var(--todo-cal-today-ink);font-weight:650;box-shadow:inset 0 0 0 1px var(--todo-cal-today-ring)}
+.todo-app .date-cell.selected{
+  background:var(--todo-accent, #818cf8);color:#fff;font-weight:650;
+  box-shadow:0 6px 16px color-mix(in srgb,var(--todo-accent, #818cf8) 38%,transparent);
+}
+.todo-app .date-cell.selected.today{
+  box-shadow:0 6px 16px color-mix(in srgb,var(--todo-accent, #818cf8) 38%,transparent),inset 0 0 0 2px rgba(255,255,255,.5);
+}
+.todo-app .date-cell:focus-visible{outline:2px solid var(--todo-accent, #818cf8);outline-offset:-2px}
+.todo-app .date-foot{display:flex;align-items:center;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid var(--todo-pop-divider)}
+.todo-app .date-foot .spacer{flex:1}
+.todo-app .date-foot .btn{padding:5px 9px;border-radius:8px;font-size:11.5px;border-color:transparent;background:var(--todo-surface-1)}
+.todo-app .date-foot .btn:hover{background:var(--todo-pop-hover);border-color:var(--todo-pop-border)}
 
 /* 项目与状态管理 */
 .todo-app .manage-grid{display:grid;grid-template-columns:228px minmax(0,1fr);gap:16px;min-height:360px}

@@ -4,6 +4,8 @@ import {
   ChevronDown, ChevronUp, Columns3, FolderPlus, Info, LayoutGrid, ListTodo, Plus,
   RotateCcw, Settings2, Trash2, Upload, X,
 } from 'lucide-vue-next'
+import TodoDatePicker from './TodoDatePicker.vue'
+import TodoSelect from './TodoSelect.vue'
 import {PRIORITIES, useTodo, type TodoPriority} from './todo'
 
 const todo = useTodo()
@@ -23,11 +25,19 @@ const draftProject = computed(() => {
   if (modal.value?.type !== 'task') return undefined
   return projectById(modal.value.draft.projectId)
 })
-const draftAllProjects = computed(() => data.projects)
+const draftProjectOptions = computed(() => data.projects.map(p => ({value: p.id, label: p.name, color: p.color})))
+const draftStatusOptions = computed(() => (draftProject.value?.statuses || []).map(s => ({
+  value: s.id, label: s.name, color: s.color, done: s.isDone,
+})))
 
-function onDraftProjectChange() {
+function setDraftProject(value: string) {
   if (modal.value?.type !== 'task') return
+  modal.value.draft.projectId = value
   syncDraftStatus(modal.value.draft)
+}
+function setDraftStatus(value: string) {
+  if (modal.value?.type !== 'task') return
+  modal.value.draft.statusId = value
 }
 function submitTask() {
   if (modal.value?.type !== 'task') return
@@ -85,10 +95,10 @@ const selectedCardProject = computed(() => {
 })
 const cardProjectOptions = computed(() => {
   const card = manageCard.value
-  if (!card) return [] as Array<{value: string; label: string}>
-  const options: Array<{value: string; label: string}> = []
+  if (!card) return [] as Array<{value: string; label: string; color?: string}>
+  const options: Array<{value: string; label: string; color?: string}> = []
   if (card.type === 'list') options.push({value: 'all', label: '全部项目'})
-  for (const p of data.projects) options.push({value: p.id, label: p.name})
+  for (const p of data.projects) options.push({value: p.id, label: p.name, color: p.color})
   return options
 })
 const cardScopeText = computed(() => {
@@ -103,14 +113,15 @@ const cardScopeText = computed(() => {
   const project = card.projectId !== 'all' ? projectById(card.projectId) : null
   return project ? `仅展示「${project.name}」中未完成的待办` : '展示所有项目中未完成的待办'
 })
-function onCardProjectChange(event: Event) {
-  setCardProject((event.target as HTMLSelectElement).value)
+function onCardProjectChange(value: string) {
+  setCardProject(value)
 }
 
 /* 确认弹窗 */
 const confirmIcon = computed(() => confirm.value?.icon === 'reset' ? RotateCcw : Trash2)
 function onConfirmKey(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
+  if (document.querySelector('.todo-pop-layer')) return
   if (confirm.value) {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -156,33 +167,39 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
           <textarea v-model="modal.draft.notes" name="notes" maxlength="1000" rows="3" placeholder="补充说明（可选）"/>
         </label>
         <div class="field-row">
-          <label class="field">
+          <div class="field">
             <span>所属项目</span>
-            <select v-model="modal.draft.projectId" name="projectId" @change="onDraftProjectChange">
-              <option v-for="p in draftAllProjects" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-          </label>
-          <label class="field">
+            <TodoSelect
+              :model-value="modal.draft.projectId" :options="draftProjectOptions"
+              name="projectId" aria-label="所属项目" @update:model-value="setDraftProject"
+            />
+          </div>
+          <div class="field">
             <span>状态（泳道）</span>
-            <select v-model="modal.draft.statusId" name="statusId">
-              <option v-for="s in draftProject?.statuses || []" :key="s.id" :value="s.id">{{ s.name }}{{ s.isDone ? ' ✓' : '' }}</option>
-            </select>
-          </label>
+            <TodoSelect
+              :model-value="modal.draft.statusId" :options="draftStatusOptions"
+              name="statusId" aria-label="状态（泳道）" @update:model-value="setDraftStatus"
+            />
+          </div>
         </div>
         <div class="field-row">
-          <label class="field">
-            <span>截止日期</span>
-            <input v-model="modal.draft.dueDate" type="date" name="dueDate">
-          </label>
           <div class="field">
-            <span>优先级</span>
-            <div class="priority-pick">
-              <button
-                v-for="[key, val] in priorityEntries" :key="key" type="button"
-                :class="{active: modal.draft.priority === key}"
-                @click="modal.draft.priority = key"
-              >{{ val.label }}</button>
-            </div>
+            <span>开始日期</span>
+            <TodoDatePicker v-model="modal.draft.startDate" aria-label="开始日期" placeholder="选择开始日期"/>
+          </div>
+          <div class="field">
+            <span>截止日期</span>
+            <TodoDatePicker v-model="modal.draft.dueDate" aria-label="截止日期" placeholder="选择截止日期"/>
+          </div>
+        </div>
+        <div class="field" style="margin-top:12px">
+          <span>优先级</span>
+          <div class="priority-pick">
+            <button
+              v-for="[key, val] in priorityEntries" :key="key" type="button"
+              :class="{active: modal.draft.priority === key}"
+              @click="modal.draft.priority = key"
+            >{{ val.label }}</button>
           </div>
         </div>
         <div class="modal-foot">
@@ -311,12 +328,13 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
                   <small>按所选项目自己的状态分列展示，可直接拖动任务改变状态或排序。</small>
                 </button>
               </div>
-              <label class="field" style="margin-top:14px">
+              <div class="field" style="margin-top:14px">
                 <span>{{ manageCard.type === 'board' ? '选择项目' : '项目范围' }}</span>
-                <select :value="selectedCardProject" @change="onCardProjectChange">
-                  <option v-for="option in cardProjectOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-                </select>
-              </label>
+                <TodoSelect
+                  :model-value="selectedCardProject" :options="cardProjectOptions"
+                  aria-label="选择项目" @update:model-value="onCardProjectChange"
+                />
+              </div>
               <p class="card-scope-note"><Info/><span>{{ cardScopeText }}</span></p>
               <div class="card-detail-foot">
                 <div class="card-detail-actions">

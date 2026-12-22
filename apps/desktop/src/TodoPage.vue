@@ -5,8 +5,9 @@ import {
   Inbox, Info, LayoutGrid, ListTodo, Pencil, Plus, Search, Settings2, SquareCheck, Upload,
 } from 'lucide-vue-next'
 import TodoModals from './TodoModals.vue'
+import TodoSelect from './TodoSelect.vue'
 import {
-  PRIORITY_RANK, dayDiff, fmtFullDate, matchesSearch, startOfMonth, toISO, todayISO, useTodo,
+  PRIORITY_RANK, dayDiff, fmtDate, fmtFullDate, matchesSearch, startOfMonth, toISO, todayISO, useTodo,
   type TodoStatus, type TodoTask,
 } from './todo'
 
@@ -24,6 +25,7 @@ const viewRoot = ref<HTMLElement | null>(null)
 const quickInput = ref<HTMLInputElement | null>(null)
 const quickTitle = ref('')
 const quickProjectId = ref('inbox')
+const quickProjectOptions = computed(() => data.projects.map(p => ({value: p.id, label: p.name, color: p.color})))
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
 const stats = computed(() => computeStats())
@@ -72,6 +74,12 @@ function onQuickAdd() {
   if (!quickAdd(quickTitle.value, quickProjectId.value)) return
   quickTitle.value = ''
   void nextTick(() => quickInput.value?.focus())
+}
+function onQuickProjectChange(value: string) {
+  quickProjectId.value = value
+}
+function taskStart(task: TodoTask) {
+  return task.startDate ? fmtDate(task.startDate) : ''
 }
 
 /* ============================================================
@@ -345,7 +353,8 @@ function onUndatedDrop(event: DragEvent) {
                         <div class="task-text">
                           <div class="task-title">{{ task.title }}</div>
                           <p v-if="task.notes" class="task-notes">{{ task.notes }}</p>
-                          <div v-if="taskDue(task, status.isDone) || task.priority !== 'none'" class="task-meta">
+                          <div v-if="taskStart(task) || taskDue(task, status.isDone) || task.priority !== 'none'" class="task-meta">
+                            <span v-if="taskStart(task)" class="chip start"><CalendarDays/>{{ taskStart(task) }} 开始</span>
                             <span v-if="taskDue(task, status.isDone)" class="chip due" :class="taskDue(task, status.isDone)?.cls"><CalendarDays/>{{ taskDue(task, status.isDone)?.label }}</span>
                             <span v-if="task.priority !== 'none'" class="chip prio" :class="task.priority"><Flag/>{{ taskPriorityLabel(task) }}</span>
                           </div>
@@ -368,9 +377,10 @@ function onUndatedDrop(event: DragEvent) {
             <form id="quick-add-form" class="quick-add" autocomplete="off" @submit.prevent="onQuickAdd">
               <Plus/>
               <input ref="quickInput" v-model="quickTitle" name="title" maxlength="120" placeholder="快速添加待办，回车保存" aria-label="快速添加待办">
-              <select v-model="quickProjectId" name="projectId" aria-label="所属项目">
-                <option v-for="p in data.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-              </select>
+              <TodoSelect
+                class="quick-add-select" compact :model-value="quickProjectId" :options="quickProjectOptions"
+                name="projectId" aria-label="所属项目" @update:model-value="onQuickProjectChange"
+              />
               <button type="submit" class="btn primary small">添加</button>
             </form>
             <div v-if="noSearchResult" class="empty-state"><Search/><b>没有匹配的待办</b><p>换个关键词，或清空搜索框后再试试。</p></div>
@@ -392,6 +402,7 @@ function onUndatedDrop(event: DragEvent) {
                       <p v-if="task.notes" class="row-notes">{{ task.notes }}</p>
                       <div class="task-meta">
                         <span class="chip status"><i class="s-dot" :style="{'--c': taskStatusColor(task)}"/>{{ taskStatusName(task) }}</span>
+                        <span v-if="taskStart(task)" class="chip start"><CalendarDays/>{{ taskStart(task) }} 开始</span>
                         <span v-if="taskDue(task, taskDone(task))" class="chip due" :class="taskDue(task, taskDone(task))?.cls"><CalendarDays/>{{ taskDue(task, taskDone(task))?.label }}</span>
                         <span v-if="task.priority !== 'none'" class="chip prio" :class="task.priority"><Flag/>{{ taskPriorityLabel(task) }}</span>
                       </div>

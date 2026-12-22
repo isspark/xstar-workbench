@@ -30,6 +30,7 @@ export interface TodoTask {
   projectId: string
   statusId: string
   priority: TodoPriority
+  startDate: string | null
   dueDate: string | null
   position: number
   previousStatusId: string | null
@@ -63,6 +64,7 @@ export interface TaskDraft {
   projectId: string
   statusId: string
   priority: TodoPriority
+  startDate: string
   dueDate: string
 }
 export type TodoModal =
@@ -479,6 +481,7 @@ function normalizeLoaded(input: unknown): {data: TodoData; layoutChanged: boolea
     if (!project || !status) continue
     const due = t.dueDate == null || t.dueDate === '' ? null : String(t.dueDate)
     if (due && !isValidISO(due)) continue
+    const start = t.startDate == null || t.startDate === '' ? null : (isValidISO(String(t.startDate)) ? String(t.startDate) : null)
     const priority = (typeof t.priority === 'string' && t.priority in PRIORITIES ? t.priority : 'none') as TodoPriority
     const previous = typeof t.previousStatusId === 'string' && project.statuses.some(s => s.id === t.previousStatusId && !s.isDone)
       ? t.previousStatusId
@@ -491,6 +494,7 @@ function normalizeLoaded(input: unknown): {data: TodoData; layoutChanged: boolea
       projectId: project.id,
       statusId: status.id,
       priority,
+      startDate: start,
       dueDate: due,
       position: Number.isFinite(Number(t.position)) ? Number(t.position) : 0,
       previousStatusId: previous,
@@ -601,7 +605,7 @@ export function resolveConfirm(run: boolean) {
 /* ============================================================
  * 任务操作
  * ============================================================ */
-export function openTaskEditor(taskId: string | null = null, prefill: {projectId?: string; statusId?: string; dueDate?: string} = {}) {
+export function openTaskEditor(taskId: string | null = null, prefill: {projectId?: string; statusId?: string; startDate?: string; dueDate?: string} = {}) {
   const task = taskId ? findTask(taskId) : null
   if (taskId && !task) return
   let projectId = task?.projectId || prefill.projectId || (todoUi.filter !== 'all' ? todoUi.filter : 'inbox')
@@ -622,6 +626,7 @@ export function openTaskEditor(taskId: string | null = null, prefill: {projectId
       projectId: project.id,
       statusId,
       priority: (task?.priority && task.priority in PRIORITIES ? task.priority : 'none') as TodoPriority,
+      startDate: task?.startDate || prefill.startDate || '',
       dueDate: task?.dueDate || prefill.dueDate || '',
     },
   }
@@ -653,9 +658,18 @@ export function saveTask(taskId: string | null, draft: TaskDraft): boolean {
     toast('请选择有效的项目和状态')
     return false
   }
+  const startRaw = draft.startDate.trim()
   const dueRaw = draft.dueDate.trim()
+  if (startRaw && !isValidISO(startRaw)) {
+    toast('开始日期格式不正确')
+    return false
+  }
   if (dueRaw && !isValidISO(dueRaw)) {
     toast('截止日期格式不正确')
+    return false
+  }
+  if (startRaw && dueRaw && startRaw > dueRaw) {
+    toast('开始日期不能晚于截止日期')
     return false
   }
   const priority: TodoPriority = draft.priority in PRIORITIES ? draft.priority : 'none'
@@ -685,6 +699,7 @@ export function saveTask(taskId: string | null, draft: TaskDraft): boolean {
     task.projectId = project.id
     task.statusId = status.id
     task.priority = priority
+    task.startDate = startRaw || null
     task.dueDate = dueRaw || null
     if (moved) task.position = nextPosition
     task.updatedAt = nowISO()
@@ -699,6 +714,7 @@ export function saveTask(taskId: string | null, draft: TaskDraft): boolean {
       projectId: project.id,
       statusId: status.id,
       priority,
+      startDate: startRaw || null,
       dueDate: dueRaw || null,
       position: maxPosition(project.id, status.id),
       previousStatusId: status.isDone ? (project.statuses.find(s => !s.isDone)?.id ?? null) : null,
@@ -817,6 +833,7 @@ export function quickAdd(title: string, projectId: string): boolean {
     projectId: project.id,
     statusId: status.id,
     priority: 'none',
+    startDate: null,
     dueDate: null,
     position: maxPosition(project.id, status.id),
     previousStatusId: null,
@@ -1256,8 +1273,11 @@ export function validateImport(input: unknown): {ok: true; data: TodoImportData}
     if (!project) return {ok: false, error: `任务「${title}」引用了不存在的项目`}
     const status = project.statuses.find(s => s.id === String(t.statusId || ''))
     if (!status) return {ok: false, error: `任务「${title}」引用了不属于该项目状态`}
+    const start = t.startDate == null || t.startDate === '' ? null : String(t.startDate)
+    if (start && !isValidISO(start)) return {ok: false, error: `任务「${title}」的开始日期无效`}
     const due = t.dueDate == null || t.dueDate === '' ? null : String(t.dueDate)
     if (due && !isValidISO(due)) return {ok: false, error: `任务「${title}」的截止日期无效`}
+    if (start && due && start > due) return {ok: false, error: `任务「${title}」的开始日期晚于截止日期`}
     const priority = (typeof t.priority === 'string' && t.priority in PRIORITIES ? t.priority : 'none') as TodoPriority
     const previousStatusId = status.isDone
       ? (typeof t.previousStatusId === 'string' && project.statuses.some(s => s.id === t.previousStatusId && !s.isDone)
@@ -1271,6 +1291,7 @@ export function validateImport(input: unknown): {ok: true; data: TodoImportData}
       projectId: project.id,
       statusId: status.id,
       priority,
+      startDate: start,
       dueDate: due,
       position: Number.isFinite(Number(t.position)) ? Number(t.position) : 0,
       previousStatusId,
