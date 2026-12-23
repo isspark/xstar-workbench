@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
 import {listen, type UnlistenFn} from '@tauri-apps/api/event'
-import {Check, Cloud, Music2, Pause, Play, RefreshCw, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, SlidersHorizontal, Volume2, X} from 'lucide-vue-next'
+import {Check, Cloud, Music2, Pause, Play, RefreshCw, Search, Settings2, Shuffle, SlidersHorizontal, X} from 'lucide-vue-next'
 import {useFnMusic} from './fnmusic'
+import FnMusicNowPlaying from './FnMusicNowPlaying.vue'
 import FnMusicSelect from './FnMusicSelect.vue'
 
 declare function toast(message: string): void
@@ -20,7 +21,11 @@ const syncError = ref('')
 const page = ref(1)
 const pageSize = ref(50)
 const pageSizeOptions = [{value: '25', label: '25 首'}, {value: '50', label: '50 首'}, {value: '100', label: '100 首'}, {value: '200', label: '200 首'}]
-const playModeLabel = computed(() => music.playMode.value === 'list' ? '列表循环' : music.playMode.value === 'shuffle' ? '随机播放' : '单曲循环')
+const segments = computed(() => [
+  {id: 'all' as const, label: '全部歌曲', count: music.tracks.value.length},
+  {id: 'recent' as const, label: '最近添加', count: Math.min(12, music.tracks.value.length)},
+  {id: 'hires' as const, label: 'Hi-Res', count: music.hiresCount.value},
+])
 const filtered = computed(() => music.tracks.value.filter((track, index) => {
   const q = query.value.trim().toLowerCase()
   const matches = !q || `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(q)
@@ -62,22 +67,8 @@ function setPageSize(value: string) { pageSize.value = Number(value); page.value
     <div v-if="syncMessage || syncError" class="fnmusic-sync-feedback" :class="{error: !!syncError}"><RefreshCw v-if="!syncError" class="spinning"/><span>{{syncError || syncMessage}}</span><button v-if="syncError" type="button" @click="sync">重试</button></div>
     <div class="fnmusic-layout">
       <section class="fnmusic-library-card">
-        <div class="fnmusic-now-strip" :class="{playing: music.playing.value, empty: !music.current.value}">
-          <template v-if="music.current.value">
-            <div class="fnmusic-now-art" :class="`cover-${music.current.value.cover}`" aria-hidden="true"><Music2/><i/></div>
-            <div class="fnmusic-now-main">
-              <div class="fnmusic-now-meta-line"><span class="fnmusic-now-status"><i class="fnmusic-eq" :class="{active: music.playing.value}"><b/><b/><b/><b/></i>{{music.playing.value ? '正在播放' : '已暂停'}}</span><span class="fnmusic-now-quality" :class="{plain: music.current.value.quality === '标准'}">{{music.current.value.quality}}</span></div>
-              <div class="fnmusic-now-title"><b :title="music.current.value.title">{{music.current.value.title}}</b><span :title="`${music.current.value.artist} · ${music.current.value.album}`">{{music.current.value.artist}}<i>·</i>{{music.current.value.album}}</span></div>
-              <div class="fnmusic-now-progress"><div class="fnmusic-now-wave" role="img" :aria-label="`播放进度 ${Math.round(music.progress.value)}%`"><i v-for="n in 36" :key="n" :style="{height: `${24 + ((n * 37) % 68)}%`}" :class="{passed: n <= Math.round(music.progress.value / 100 * 36)}"/></div><div class="fnmusic-now-time"><span>{{music.currentTime}}</span><span>{{music.current.value.duration}}</span></div></div>
-            </div>
-            <div class="fnmusic-now-controls">
-              <div class="fnmusic-now-transport"><button type="button" aria-label="上一首" title="上一首" @click="music.previous"><SkipBack/></button><button type="button" class="fnmusic-now-play" :aria-label="music.playing.value ? '暂停' : '播放'" :title="music.playing.value ? '暂停' : '播放'" @click="music.toggle"><Pause v-if="music.playing.value"/><Play v-else/></button><button type="button" aria-label="下一首" title="下一首" @click="music.next"><SkipForward/></button></div>
-              <div class="fnmusic-now-utility"><button type="button" class="fnmusic-now-mode" :aria-label="`播放模式：${playModeLabel}`" :title="`播放模式：${playModeLabel}`" @click="music.cyclePlayMode"><Repeat v-if="music.playMode.value === 'list'"/><Shuffle v-else-if="music.playMode.value === 'shuffle'"/><Repeat1 v-else/><span>{{playModeLabel}}</span></button><div class="fnmusic-now-volume"><Volume2/><input :value="music.volume.value" type="range" min="0" max="100" aria-label="音量" @input="music.setVolume(Number(($event.target as HTMLInputElement).value))"></div></div>
-            </div>
-          </template>
-          <div v-else class="fnmusic-now-placeholder"><div class="fnmusic-now-art fnmusic-now-art-empty" aria-hidden="true"><Music2/></div><div class="fnmusic-now-placeholder-copy"><b>尚未播放歌曲</b><span>同步曲库后双击列表中的歌曲开始播放</span></div><span class="fnmusic-now-placeholder-hint"><Play/>等待播放</span></div>
-        </div>
-      <div class="fnmusic-toolbar"><div class="fnmusic-segments" role="tablist"><button v-for="item in [{id:'all',label:'全部歌曲',count:music.tracks.value.length},{id:'recent',label:'最近添加',count:Math.min(12,music.tracks.value.length)},{id:'hires',label:'Hi-Res',count:music.tracks.value.filter(track => track.quality === 'Hi-Res').length}]" :key="item.id" type="button" role="tab" :aria-selected="filter === item.id" :class="{active: filter === item.id}" @click="filter = item.id as typeof filter">{{item.label}} <small>{{item.count}}</small></button></div><label class="fnmusic-search"><Search/><input v-model="query" type="search" autocomplete="off" placeholder="搜索歌名、歌手或专辑" aria-label="搜索歌名、歌手或专辑"></label><button class="fnmusic-icon-btn" type="button" aria-label="列表设置" title="列表设置"><SlidersHorizontal/></button></div>
+        <FnMusicNowPlaying/>
+      <div class="fnmusic-toolbar"><div class="fnmusic-segments" role="tablist"><button v-for="item in segments" :key="item.id" type="button" role="tab" :aria-selected="filter === item.id" :class="{active: filter === item.id}" @click="filter = item.id">{{item.label}} <small>{{item.count}}</small></button></div><label class="fnmusic-search"><Search/><input v-model="query" type="search" autocomplete="off" placeholder="搜索歌名、歌手或专辑" aria-label="搜索歌名、歌手或专辑"></label><button class="fnmusic-icon-btn" type="button" aria-label="列表设置" title="列表设置"><SlidersHorizontal/></button></div>
         <div class="fnmusic-table-head"><span>#</span><span>歌曲</span><span>专辑</span><span>音质</span><span>时长</span><span/></div>
         <div v-if="music.busy.value" class="fnmusic-sync-progress-card"><div class="fnmusic-sync-progress-head"><RefreshCw class="spinning"/><b>正在同步音乐库</b><span>{{music.tracks.value.length}} 首已读取</span></div><p>{{syncMessage || '正在连接飞牛音乐…'}}</p><div class="fnmusic-sync-bar"><i :style="{width: music.tracks.value.length ? Math.min(92, Math.max(8, music.tracks.value.length / 100)) + '%' : '8%'}"/></div></div>
         <div class="fnmusic-track-list"><button v-for="(track, index) in pagedTracks" :key="track.id" type="button" class="fnmusic-track" :class="{playing: track.id === music.current.value?.id}" title="双击播放" @dblclick="play(track)"><span class="fnmusic-track-number">{{String((page - 1) * pageSize + index + 1).padStart(2, '0')}}</span><span class="fnmusic-track-name"><i class="fnmusic-cover" :class="`cover-${track.cover}`"><Music2/></i><span><b>{{track.title}}</b><small>{{track.artist}}</small></span></span><span class="fnmusic-album">{{track.album}}</span><span class="fnmusic-quality" :class="{plain: track.quality === '标准'}">{{track.quality}}</span><span class="fnmusic-duration">{{track.duration}}</span><span class="fnmusic-track-state"><Pause v-if="track.id === music.current.value?.id && music.playing.value"/><Play v-else/></span></button><div v-if="!filtered.length && !music.busy.value" class="fnmusic-empty"><Search/><b>{{music.tracks.value.length ? '没有匹配的歌曲' : '尚未同步音乐库'}}</b><span>{{music.tracks.value.length ? '试试歌名、歌手或专辑名称' : '填写连接信息后点击同步音乐库'}}</span></div></div>

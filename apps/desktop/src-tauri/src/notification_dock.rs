@@ -21,6 +21,7 @@ pub fn prepare(app: &AppHandle) -> R<()> {
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("notification-dock.html".into()))
+        .additional_browser_args(crate::BROWSER_ARGS)
         .title("XStar · 通知 Dock")
         .decorations(false)
         .shadow(false)

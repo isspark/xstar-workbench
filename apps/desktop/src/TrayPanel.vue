@@ -10,20 +10,28 @@ type TrayItem={id:string;name:string;detail:string;available:boolean;icon:string
 const items=ref<TrayItem[]>([]),loading=ref(false),error=ref('')
 const host=ref(false)
 let timer=0,changeTimer=0,unlisten:UnlistenFn|undefined,disposed=false
+async function request<T>(command:string){
+  let timeout=0
+  const limit=new Promise<never>((_,reject)=>{
+    timeout=window.setTimeout(()=>reject(new Error('读取托盘图标超时，请稍后重试')),5000)
+  })
+  try{
+    return await Promise.race([invoke<T>(command),limit])
+  }finally{window.clearTimeout(timeout)}
+}
 async function refresh(){
   if(loading.value)return
   loading.value=true;error.value=''
   try{
-    const timeout=new Promise<never>((_,reject)=>window.setTimeout(()=>reject(new Error('读取托盘图标超时，请稍后重试')),5000))
     if(host.value){
-      items.value=await Promise.race([invoke<TrayItem[]>('tray_snapshot'),timeout])
+      items.value=await request<TrayItem[]>('tray_snapshot')
     }else{
       try{
-        items.value=await Promise.race([invoke<TrayItem[]>('tray_snapshot'),timeout])
+        items.value=await request<TrayItem[]>('tray_snapshot')
         host.value=true
       }catch{
         // Safe mode or the dock host is switched off: fall back to Explorer.
-        items.value=await Promise.race([invoke<TrayItem[]>('tray_items'),timeout])
+        items.value=await request<TrayItem[]>('tray_items')
       }
     }
   }
@@ -45,7 +53,8 @@ async function open(item:TrayItem){
   catch(e){error.value=String(e)}
 }
 onMounted(()=>{
-  refresh();timer=window.setInterval(refresh,5000)
+  // tray-changed pushes updates; a slow periodic poll only reconciles misses.
+  refresh();timer=window.setInterval(refresh,30000)
   listen('tray-changed',scheduleRefresh).then(stop=>{if(disposed)stop();else unlisten=stop}).catch(()=>{})
 })
 onUnmounted(()=>{disposed=true;clearInterval(timer);clearTimeout(changeTimer);unlisten?.()})

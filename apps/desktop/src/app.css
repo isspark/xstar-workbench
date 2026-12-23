@@ -46,11 +46,8 @@ body.widgets-only:not(.editing) { background:transparent }
 .dock-item.running::after { content:''; position:absolute; bottom:1px; width:5px; height:4px; background:var(--ink); border-radius:4px; opacity:.85 }
 .dock-item.foreground::after { width:18px; background:var(--accent); opacity:1 }
 .dock-item.foreground { background:var(--hover) }
-.dock-item.attention { animation:dock-attention 1.06s steps(1,end) infinite }
-.dock-item.attention::after { background:#fbbf24; opacity:1; animation:dock-attention-bar 1.06s steps(1,end) infinite }
-@keyframes dock-attention { 0%,49.9% { background:color-mix(in srgb,var(--accent) 34%,transparent); box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent) } 50%,100% { background:transparent; box-shadow:none } }
-@keyframes dock-attention-bar { 0%,49.9% { width:18px; background:#fbbf24 } 50%,100% { width:5px; background:var(--ink) } }
-@media (prefers-reduced-motion:reduce){.dock-item.attention{animation:none;background:color-mix(in srgb,var(--accent) 26%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}.dock-item.attention::after{animation:none;width:18px;background:#fbbf24}}
+.dock-item.attention { background:color-mix(in srgb,var(--accent) 34%,transparent); box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent) }
+.dock-item.attention::after { background:#fbbf24; opacity:1; width:18px }
 .dock-item:focus-visible { outline-offset:-2px }
 .native-icon .initial,.window-count { display:grid; place-items:center; background:var(--accent); color:#161629; font-weight:600 }
 .native-icon .initial { width:100%; height:100%; font-size:18px; border-radius:26% }

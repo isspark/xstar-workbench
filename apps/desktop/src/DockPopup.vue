@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,onMounted,onUnmounted,ref} from 'vue'
+import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {ChevronRight} from 'lucide-vue-next'
@@ -31,13 +31,22 @@ const PAD=10
 const payload=ref<PopupPayload|null>(null)
 const stageEl=ref<HTMLElement|null>(null)
 const stops:UnlistenFn[]=[]
-let layoutFrame=0,lastLayout='',busy=false,observer:ResizeObserver|undefined
+const blinkOn=ref(true)
+let layoutFrame=0,lastLayout='',busy=false,observer:ResizeObserver|undefined,blinkTimer=0
 
 const accent=computed(()=>/^#[0-9a-f]{6}$/i.test(payload.value?.accent||'')?payload.value!.accent!:'#b9a8ff')
 const tasks=computed(()=>payload.value?.windows||[])
 const messages=computed(()=>payload.value?.messages||[])
 const kind=computed(()=>payload.value?.kind||'hover')
 const mark=computed(()=>(payload.value?.name||payload.value?.app||'?').slice(0,1).toUpperCase())
+// Blink the attention mark with a low-frequency JS timer instead of a CSS
+// infinite animation: the popup is a transparent window, and an infinite
+// animation keeps its compositor running at 60fps.
+watch(()=>!!payload.value?.alerting,alerting=>{
+  if(blinkTimer){window.clearInterval(blinkTimer);blinkTimer=0}
+  blinkOn.value=true
+  if(alerting)blinkTimer=window.setInterval(()=>{blinkOn.value=!blinkOn.value},530)
+},{immediate:true})
 
 function timeLabel(ms:number){
   try{return new Date(ms).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}catch{return ''}
@@ -108,6 +117,7 @@ onMounted(async()=>{
 onUnmounted(()=>{
   stops.forEach(stop=>stop())
   cancelAnimationFrame(layoutFrame)
+  if(blinkTimer){window.clearInterval(blinkTimer);blinkTimer=0}
   observer?.disconnect()
   observer=undefined
 })
@@ -117,7 +127,7 @@ onUnmounted(()=>{
   <div ref="stageEl" class="popup-stage" :style="{'--accent':accent}" @pointerenter="hold(true)" @pointerleave="hold(false)">
     <div v-if="payload" class="popup-card" role="dialog" :aria-label="`${payload.name} 消息列表`">
       <div class="popup-head">
-        <span class="popup-mark" :class="{alerting:payload.alerting}" aria-hidden="true">{{mark}}</span>
+        <span class="popup-mark" :class="{alerting:payload.alerting,blink:payload.alerting&&blinkOn}" aria-hidden="true">{{mark}}</span>
         <strong>{{payload.name}}</strong>
         <small v-if="kind==='windows'">{{tasks.length}} 个窗口</small>
         <small v-else-if="messages.length">{{messages.length}} 条消息</small>
@@ -155,8 +165,8 @@ html,body,#dock-popup-root{margin:0;width:max-content;min-width:1px;height:auto;
 .popup-card::-webkit-scrollbar-thumb{border-radius:999px;background:#ffffff2e}
 .popup-head{display:flex;align-items:center;gap:8px;min-width:0;padding:3px 5px 5px;border-bottom:1px solid #ffffff10}
 .popup-mark{display:grid;place-items:center;flex:none;width:22px;height:22px;border-radius:7px;background:color-mix(in srgb,var(--accent,#b9a8ff) 20%,transparent);color:var(--accent,#b9a8ff);font-size:11px;font-weight:700;line-height:1}
-.popup-mark.alerting{animation:popup-attention 1.06s steps(1,end) infinite}
-@keyframes popup-attention{0%,49.9%{background:color-mix(in srgb,var(--accent,#b9a8ff) 34%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent,#b9a8ff) 55%,transparent)}50%,100%{background:color-mix(in srgb,var(--accent,#b9a8ff) 20%,transparent);box-shadow:none}}
+.popup-mark.alerting{background:color-mix(in srgb,var(--accent,#b9a8ff) 34%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent,#b9a8ff) 55%,transparent)}
+.popup-mark.alerting.blink{background:color-mix(in srgb,var(--accent,#b9a8ff) 20%,transparent);box-shadow:none}
 .popup-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;letter-spacing:.01em;color:#f4f5ff}
 .popup-head small{flex:none;margin-left:auto;padding:2px 6px;border-radius:999px;background:#ffffff10;color:#aeb2ca;font-size:10px;line-height:1.25;font-weight:500}
 .popup-head small.alerting{background:color-mix(in srgb,var(--accent,#b9a8ff) 20%,transparent);color:var(--accent,#b9a8ff)}
@@ -184,5 +194,4 @@ html,body,#dock-popup-root{margin:0;width:max-content;min-width:1px;height:auto;
 .window-badge.alert{background:color-mix(in srgb,var(--accent,#b9a8ff) 22%,transparent);color:var(--accent,#b9a8ff)}
 .window-open-glyph{flex:none;width:14px;height:14px;color:#7f86a6;opacity:0;transform:translateX(-3px);transition:opacity .14s,transform .14s,color .14s}
 .popup-windows button:hover .window-open-glyph,.popup-windows button.active .window-open-glyph{opacity:1;transform:none;color:var(--accent,#b9a8ff)}
-@media(prefers-reduced-motion:reduce){.popup-mark.alerting{animation:none;background:color-mix(in srgb,var(--accent,#b9a8ff) 30%,transparent)}}
 </style>

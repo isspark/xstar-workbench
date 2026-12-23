@@ -9,6 +9,14 @@ const music = useFnMusic()
 const track = computed(() => music.current.value)
 const showLyrics = ref(false)
 const playModeLabel = computed(() => music.playMode.value === 'list' ? '列表循环' : music.playMode.value === 'shuffle' ? '随机播放' : '单曲循环')
+const waves = Array.from({length: 36}, (_, index) => {
+  const n = index + 1
+  return {n, style: {height: `${22 + ((n * 37) % 64)}%`}}
+})
+// Keep template dependencies coarse: timeupdate fires ~4x/s, but the progress
+// strip only needs to repaint when a bar or the rounded percentage changes.
+const passedCount = computed(() => Math.round(music.progress.value / 100 * 36))
+const progressLabel = computed(() => `播放进度 ${Math.round(music.progress.value)}%`)
 onMounted(() => { void music.loadConfig().catch(() => {}) })
 </script>
 
@@ -31,7 +39,7 @@ onMounted(() => { void music.loadConfig().catch(() => {}) })
         </div>
       </div>
       <div v-else class="fnmusic-card-lyrics"><template v-if="music.lyrics.value"><p v-for="(line, index) in music.lyrics.value.split(/\r?\n/).filter(Boolean).slice(0, 4)" :key="index" :class="{current: index === 0}">{{line}}</p></template><span v-else>暂无歌词</span></div>
-      <div class="fnmusic-card-wave" role="img" :aria-label="`播放进度 ${Math.round(music.progress.value)}%`"><i v-for="n in 36" :key="n" :style="{height: `${22 + ((n * 37) % 64)}%`}" :class="{passed: n <= Math.round(music.progress.value / 100 * 36)}"/></div>
+      <div class="fnmusic-card-wave" role="img" :aria-label="progressLabel"><i v-for="wave in waves" :key="wave.n" :style="wave.style" :class="{passed: wave.n <= passedCount}"/></div>
       <div class="fnmusic-card-actions">
         <button type="button" class="fnmusic-card-mode" :aria-label="`播放模式：${playModeLabel}`" :title="`播放模式：${playModeLabel}`" @click="music.cyclePlayMode"><Repeat v-if="music.playMode.value === 'list'"/><Shuffle v-else-if="music.playMode.value === 'shuffle'"/><Repeat1 v-else/></button>
         <div class="fnmusic-card-transport">

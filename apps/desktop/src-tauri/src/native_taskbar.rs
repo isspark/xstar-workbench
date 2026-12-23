@@ -101,19 +101,39 @@ pub fn start(app: AppHandle) {
         return;
     }
     apply(&app);
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(400));
-        if STOPPED.load(Ordering::SeqCst) {
-            return;
+    std::thread::spawn(move || {
+        let mut tick = 0u64;
+        loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            if STOPPED.load(Ordering::SeqCst) {
+                return;
+            }
+            tick = tick.wrapping_add(1);
+            // Full re-enumeration is only needed periodically to recover from
+            // Explorer restarts; steady-state ticks are a cheap state check.
+            apply_inner(&app, tick % 5 == 0);
         }
-        apply(&app);
     });
 }
 
 /// Apply the current config / user-hidden state immediately.
 pub fn apply(app: &AppHandle) {
+    apply_inner(app, true);
+}
+
+fn apply_inner(app: &AppHandle, full: bool) {
     if !STARTED.load(Ordering::SeqCst) || STOPPED.load(Ordering::SeqCst) {
         return;
+    }
+    // Fast steady-state path: already hidden, still wanted, guard alive.
+    if !full && HIDDEN.load(Ordering::SeqCst) && READY.load(Ordering::SeqCst) && cfg!(windows) && should_hide(app) {
+        let mut guard = GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        if STOPPED.load(Ordering::SeqCst) {
+            return;
+        }
+        if ensure_guard(&mut guard).is_ok() {
+            return;
+        }
     }
     let mut guard = GUARD.lock().unwrap_or_else(|e| e.into_inner());
     if STOPPED.load(Ordering::SeqCst) {

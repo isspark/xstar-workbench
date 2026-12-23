@@ -45,6 +45,7 @@ fn ensure_window(app: &AppHandle) -> R<()> {
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("notification-panel.html".into()))
+        .additional_browser_args(crate::BROWSER_ARGS)
         .title("XStar · 通知 Dock 面板")
         .decorations(false)
         .shadow(false)

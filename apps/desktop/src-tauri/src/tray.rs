@@ -1112,8 +1112,10 @@ fn spawn_host() {
             // the top of the topmost band without appearing anywhere.
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             keep_on_top(hwnd);
-            SetTimer(hwnd, 1, 250, None);
-            SetTimer(hwnd, 2, 1000, None);
+            // 2Hz z-order check + 0.5Hz dead-icon prune instead of the old
+            // 4Hz + 1Hz pair; both are fallbacks for event-driven updates.
+            SetTimer(hwnd, 1, 500, None);
+            SetTimer(hwnd, 2, 2000, None);
             let taskbar_created = RegisterWindowMessageW(windows_sys::core::w!("TaskbarCreated"));
             if taskbar_created != 0 {
                 SendNotifyMessageW(HWND_BROADCAST, taskbar_created, 0, 0);

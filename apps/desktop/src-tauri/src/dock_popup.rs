@@ -51,6 +51,7 @@ fn ensure_window(app: &AppHandle) -> R<()> {
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("dock-popup.html".into()))
+        .additional_browser_args(crate::BROWSER_ARGS)
         .title("XStar · 应用消息")
         .decorations(false)
         .shadow(false)

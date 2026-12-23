@@ -136,17 +136,19 @@ mod platform {
         core::w,
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-            System::LibraryLoader::GetModuleHandleW,
+            System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-                RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, MSG,
-                WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+                PostThreadMessageW, RegisterClassW, RegisterShellHookWindow,
+                RegisterWindowMessageW, TranslateMessage, MSG, WM_QUIT, WNDCLASSW,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     };
     use std::sync::atomic::{AtomicU32, Ordering};
 
     pub(super) static SHELL_MESSAGE: AtomicU32 = AtomicU32::new(0);
+    static THREAD_ID: AtomicU32 = AtomicU32::new(0);
     #[cfg(test)]
     pub(super) static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -211,12 +213,20 @@ mod platform {
             }
             #[cfg(test)]
             HOOKED.store(true, Ordering::SeqCst);
+            THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         });
+    }
+
+    pub(super) fn shutdown() {
+        let id = THREAD_ID.swap(0, Ordering::SeqCst);
+        if id != 0 {
+            unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0); }
+        }
     }
 }
 
@@ -228,6 +238,12 @@ pub fn start(app: tauri::AppHandle) {
     {
         let _ = app;
     }
+}
+
+/// Stop the shell-hook listener message loop during clean shutdown.
+pub fn shutdown() {
+    #[cfg(windows)]
+    platform::shutdown();
 }
 
 #[cfg(test)]

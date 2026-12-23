@@ -1,4 +1,4 @@
-import {computed, ref} from 'vue'
+import {computed, ref, shallowRef} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen} from '@tauri-apps/api/event'
 import {getCurrentWindow} from '@tauri-apps/api/window'
@@ -41,7 +41,10 @@ function windowId() {
 }
 
 const WINDOW_ID = windowId()
-const tracks = ref<FnTrack[]>([])
+// Track objects are immutable; keeping the library shallow avoids creating tens
+// of thousands of deep reactive proxies and keeps render work bounded.
+const tracks = shallowRef<FnTrack[]>([])
+const trackIndexById = new Map<string, number>()
 const currentIndex = ref(0)
 const playing = ref(false)
 const volume = ref(72)
@@ -56,6 +59,11 @@ const playMode = ref<PlayMode>('list')
 const timeMs = ref(0)
 const durationMs = ref(0)
 const current = computed(() => tracks.value[currentIndex.value])
+const hiresCount = computed(() => {
+  let count = 0
+  for (const track of tracks.value) if (track.quality === 'Hi-Res') count++
+  return count
+})
 
 let libraryLoaded = false
 let pendingRemoteState: SyncedState | undefined
@@ -114,7 +122,7 @@ function silenceLocalAudio() {
 function resolvePendingCurrent() {
   const state = pendingRemoteState
   if (!state || !tracks.value.length) return
-  const byId = state.currentId ? tracks.value.findIndex(track => track.id === state.currentId) : -1
+  const byId = state.currentId ? trackIndexById.get(state.currentId) ?? -1 : -1
   const index = byId >= 0 ? byId : Math.max(0, Math.min(state.currentIndex, tracks.value.length - 1))
   currentIndex.value = index
   pendingRemoteState = undefined
@@ -159,7 +167,10 @@ function toTrack(track: ApiTrack, index: number): FnTrack {
 }
 
 async function hydrateTracks(list: ApiTrack[]) {
-  tracks.value = list.map(toTrack)
+  const next = list.map(toTrack)
+  trackIndexById.clear()
+  next.forEach((track, index) => trackIndexById.set(track.id, index))
+  tracks.value = next
   if (!tracks.value.some((_, index) => index === currentIndex.value)) currentIndex.value = 0
   libraryLoaded = true
   resolvePendingCurrent()
@@ -214,16 +225,23 @@ async function play(index = currentIndex.value, startMs = 0) {
   broadcastState()
   try {
     await startLocalTrack(track, startMs)
-    if (lyricTrackId !== track.id) {
-      lyrics.value = (await invoke<{content: string}>('fnmusic_lyrics', {guid: track.id})).content
-      lyricTrackId = track.id
-      broadcastState()
-    }
   } catch (error) {
     playing.value = false
     loadedTrackId = null
     broadcastState()
     throw error
+  }
+  // Lyrics are optional: a failed/slow lyrics request must never reset the
+  // playing state or unload audio that already started.
+  if (lyricTrackId !== track.id) {
+    try {
+      const result = await invoke<{content: string}>('fnmusic_lyrics', {guid: track.id})
+      if (loadedTrackId === track.id) {
+        lyrics.value = result.content
+        lyricTrackId = track.id
+        broadcastState()
+      }
+    } catch { /* keep playing without lyrics */ }
   }
 }
 
@@ -409,5 +427,5 @@ export function useFnMusic() {
     const seconds = Math.round(total * progress.value / 100)
     return formatDuration(seconds * 1000)
   })
-  return {tracks, currentIndex, current, playing, volume, progress, lyrics, playMode, connected, configured, busy, syncedAt, address, currentTime, libraryLoaded, play, toggle, next, previous, shuffle, cyclePlayMode, setVolume, sync, saveConnection, loadConfig, loadLibrary, testConnection}
+  return {tracks, currentIndex, current, hiresCount, playing, volume, progress, lyrics, playMode, connected, configured, busy, syncedAt, address, currentTime, libraryLoaded, play, toggle, next, previous, shuffle, cyclePlayMode, setVolume, sync, saveConnection, loadConfig, loadLibrary, testConnection}
 }

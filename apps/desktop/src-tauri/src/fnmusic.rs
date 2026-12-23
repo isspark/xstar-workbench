@@ -5,7 +5,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State};
@@ -164,6 +165,14 @@ pub async fn fnmusic_lyrics(host: State<'_,Host>, guid: String) -> R<FnMusicLyri
 
 static PROXY: OnceLock<R<u16>> = OnceLock::new();
 static STREAMING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_PROXY_CONNECTIONS: usize = 16;
+static ACTIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct ConnectionGuard;
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        ACTIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
 
 pub fn music_is_playing() -> bool {
     STREAMING.load(std::sync::atomic::Ordering::Relaxed) > 0
@@ -176,22 +185,22 @@ impl Drop for StreamGuard {
     }
 }
 
-fn read_request_head(stream: &mut std::net::TcpStream) -> Option<String> {
+async fn read_request_head(stream: &mut TcpStream) -> Option<String> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     loop {
-        let size = stream.read(&mut chunk).ok()?;
+        if buf.windows(4).any(|window| window == b"\r\n\r\n") || buf.len() > 32768 { break; }
+        let size = stream.read(&mut chunk).await.ok()?;
         if size == 0 { break; }
         buf.extend_from_slice(&chunk[..size]);
-        if buf.windows(4).any(|window| window == b"\r\n\r\n") || buf.len() > 32768 { break; }
     }
     if buf.is_empty() { return None; }
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn write_http_status(stream: &mut std::net::TcpStream, status: u16, reason: &str, body: &str) {
+async fn write_http_status(stream: &mut TcpStream, status: u16, reason: &str, body: &str) {
     let head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}", body.len());
-    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(head.as_bytes()).await;
 }
 
 fn update_token(app: &tauri::AppHandle, token: &str) {
@@ -201,8 +210,10 @@ fn update_token(app: &tauri::AppHandle, token: &str) {
     };
 }
 
-async fn proxy_stream(mut stream: std::net::TcpStream, method: String, range: Option<String>, guid: String, app: tauri::AppHandle, client: Client) -> Option<()> {
-    STREAMING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+async fn proxy_stream(mut stream: TcpStream, method: String, range: Option<String>, guid: String, app: tauri::AppHandle, client: Client) -> Option<()> {
+    if STREAMING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+        let _ = std::thread::spawn(crate::power::disable_process_tree_power_throttling);
+    }
     let _stream_guard = StreamGuard;
     let (address, username, password, stored_token) = {
         let host = app.state::<Host>();
@@ -213,7 +224,7 @@ async fn proxy_stream(mut stream: std::net::TcpStream, method: String, range: Op
         Some(value) => value,
         None => match tokio::time::timeout(Duration::from_secs(20), login(&client, &address, &username, &password)).await.ok().and_then(Result::ok) {
             Some(value) => { update_token(&app, &value); value }
-            None => { write_http_status(&mut stream, 502, "Bad Gateway", "无法登录飞牛音乐"); return None; }
+            None => { write_http_status(&mut stream, 502, "Bad Gateway", "无法登录飞牛音乐").await; return None; }
         }
     };
     let path = "/track/stream";
@@ -224,7 +235,7 @@ async fn proxy_stream(mut stream: std::net::TcpStream, method: String, range: Op
         if let Some(range) = &range { request = request.header("Range", range); }
         let response = match tokio::time::timeout(Duration::from_secs(20), request.send()).await {
             Ok(Ok(response)) => response,
-            _ => { write_http_status(&mut stream, 502, "Bad Gateway", "音频请求失败"); return None; }
+            _ => { write_http_status(&mut stream, 502, "Bad Gateway", "音频请求失败").await; return None; }
         };
         let status = response.status();
         if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 && !password.is_empty() {
@@ -241,12 +252,17 @@ async fn proxy_stream(mut stream: std::net::TcpStream, method: String, range: Op
             }
         }
         head.push_str("\r\n");
-        stream.write_all(head.as_bytes()).ok()?;
+        stream.write_all(head.as_bytes()).await.ok()?;
         if method.eq_ignore_ascii_case("HEAD") { return Some(()); }
         let mut body = response.bytes_stream();
         loop {
             match tokio::time::timeout(Duration::from_secs(30), body.next()).await {
-                Ok(Some(Ok(chunk))) => if stream.write_all(&chunk).is_err() { return Some(()); },
+                Ok(Some(Ok(chunk))) => {
+                    // Bound writes to the audio element too: a stalled/closed
+                    // client must never pin a runtime worker forever.
+                    let write = tokio::time::timeout(Duration::from_secs(20), stream.write_all(&chunk)).await;
+                    if !matches!(write, Ok(Ok(()))) { return Some(()); }
+                }
                 _ => break,
             }
         }
@@ -258,6 +274,7 @@ async fn proxy_stream(mut stream: std::net::TcpStream, method: String, range: Op
 fn start_proxy(app: tauri::AppHandle) -> R<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "无法启动音频代理")?;
     let port = listener.local_addr().map_err(|_| "无法读取音频代理地址")?.port();
+    listener.set_nonblocking(true).map_err(|_| "无法启动音频代理")?;
     // A single shared client keeps TLS connections warm across Range requests
     // and track changes; streaming requests must not use a total timeout or
     // long tracks get cut off by the proxy.
@@ -270,27 +287,37 @@ fn start_proxy(app: tauri::AppHandle) -> R<u16> {
         .map_err(|_| "无法初始化音频网络连接")?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| "无法启动音频代理运行时")?;
     std::thread::spawn(move || {
-        for incoming in listener.incoming() {
-            let Ok(mut stream) = incoming else { continue; };
-            let _ = stream.set_nodelay(true);
-            let app = app.clone();
-            let client = client.clone();
-            let handle = runtime.handle().clone();
-            std::thread::spawn(move || {
-                let Some(text) = read_request_head(&mut stream) else { return; };
-                let first = text.lines().next().unwrap_or("");
-                let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or("GET").to_string();
-                let target = parts.next().unwrap_or("");
-                let Some(raw_guid) = target.split_once("?guid=").and_then(|(_, value)| value.split('&').next()).filter(|value| !value.is_empty()) else {
-                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-                    return;
-                };
-                let guid = urlencoding::decode(raw_guid).map(|value| value.into_owned()).unwrap_or_else(|_| raw_guid.to_string());
-                let range = text.lines().find(|line| line.to_ascii_lowercase().starts_with("range:")).and_then(|value| value.split_once(':').map(|(_, value)| value.trim().to_string()));
-                let _ = handle.block_on(proxy_stream(stream, method, range, guid, app, client));
-            });
-        }
+        runtime.block_on(async move {
+            let Ok(listener) = TcpListener::from_std(listener) else { return; };
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { continue; };
+                let _ = stream.set_nodelay(true);
+                if ACTIVE_CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= MAX_PROXY_CONNECTIONS {
+                    ACTIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    let _ = tokio::time::timeout(Duration::from_secs(1), write_http_status(&mut stream, 503, "Service Unavailable", "音频代理连接过多")).await;
+                    continue;
+                }
+                let app = app.clone();
+                let client = client.clone();
+                tokio::spawn(async move {
+                    let _connection_guard = ConnectionGuard;
+                    // Bound the request-head read so preconnected or half-open
+                    // sockets cannot pin a task forever.
+                    let Some(text) = tokio::time::timeout(Duration::from_secs(5), read_request_head(&mut stream)).await.ok().flatten() else { return; };
+                    let first = text.lines().next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("GET").to_string();
+                    let target = parts.next().unwrap_or("");
+                    let Some(raw_guid) = target.split_once("?guid=").and_then(|(_, value)| value.split('&').next()).filter(|value| !value.is_empty()) else {
+                        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+                        return;
+                    };
+                    let guid = urlencoding::decode(raw_guid).map(|value| value.into_owned()).unwrap_or_else(|_| raw_guid.to_string());
+                    let range = text.lines().find(|line| line.to_ascii_lowercase().starts_with("range:")).and_then(|value| value.split_once(':').map(|(_, value)| value.trim().to_string()));
+                    let _ = proxy_stream(stream, method, range, guid, app, client).await;
+                });
+            }
+        });
     });
     Ok(port)
 }

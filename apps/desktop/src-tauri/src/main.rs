@@ -18,6 +18,11 @@ mod show_desktop;
 mod native_taskbar;
  mod pomodoro;
 mod fnmusic;
+mod power;
+// Keep WebView2 renderers/audio alive while hidden, occluded or unfocused.
+// Wry replaces its defaults when custom arguments are supplied, so the default
+// disabled features are kept alongside the occlusion/backgrounding switches.
+pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling";
 use std::{fs,path::PathBuf,process::Command,sync::{Mutex,OnceLock},time::{Duration,Instant}};
  use serde::{Deserialize,Serialize};
  use serde_json::Value;
@@ -25,6 +30,7 @@ use std::{fs,path::PathBuf,process::Command,sync::{Mutex,OnceLock},time::{Durati
 use tauri::{Emitter,Manager,State};
 use tauri::path::BaseDirectory;
 use store::{Config,Host,Store,R,SAFE_HIDDEN};
+static EXITING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 
  #[derive(Clone,Serialize,Default)]struct GpuMetrics{name:String,usage:Option<f32>,temperature:Option<f32>,memory_used:u64,memory_total:u64}
  #[derive(Clone,Serialize,Default)]struct TemperatureReading{name:String,kind:String,temperature:f32}
@@ -247,6 +253,19 @@ fn hidden_command(program:&str)->Command{
  command.creation_flags(0x08000000|0x00004000);
  command
 }
+#[cfg(windows)]
+fn command_output_timeout(mut command:Command,timeout:Duration)->Option<std::process::Output>{
+ use std::process::Stdio;
+ let mut child=command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+ let deadline=Instant::now()+timeout;
+ loop {
+  match child.try_wait() {
+   Ok(Some(_))=>return child.wait_with_output().ok(),
+   Ok(None) if Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(25)),
+   _=>{let _=child.kill();return child.wait_with_output().ok();}
+  }
+ }
+}
  static NVIDIA_CACHE:OnceLock<Mutex<Option<(Instant,Vec<GpuMetrics>)>>>=OnceLock::new();
 
  // Native GPU usage via PDH; no subprocess and no PowerShell.
@@ -309,7 +328,8 @@ fn hidden_command(program:&str)->Command{
      if when.elapsed()<ttl{return gpus.clone()}
     }
    }
-   let next=if let Ok(output)=hidden_command("nvidia-smi").args(["--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"]).output(){
+   let mut nvidia=hidden_command("nvidia-smi");nvidia.args(["--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"]);
+   let next=if let Some(output)=command_output_timeout(nvidia,Duration::from_secs(4)){
     if output.status.success(){
      String::from_utf8_lossy(&output.stdout).lines().filter_map(|line|{let parts:Vec<_>=line.split(',').map(str::trim).collect();(parts.len()>=5).then(||GpuMetrics{name:parts[0].into(),usage:parts[1].parse().ok(),temperature:parts[2].parse().ok(),memory_used:parts[3].parse::<u64>().unwrap_or(0)*1024*1024,memory_total:parts[4].parse::<u64>().unwrap_or(0)*1024*1024})}).collect::<Vec<_>>()
     }else{Vec::new()}
@@ -340,7 +360,8 @@ fn hidden_command(program:&str)->Command{
    // motherboard sensors. Without them, fall back to ACPI thermal zones,
    // including the unprivileged "Thermal Zone Information" performance class.
    let script=r#"$rows=@(); foreach($ns in @('root/LibreHardwareMonitor','root/OpenHardwareMonitor')) {$rows += Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Where-Object {$_.SensorType -eq 'Temperature' -and $null -ne $_.Value} | ForEach-Object {"S|$($_.Name)|$([math]::Round($_.Value,1))"}}; $rows += Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | ForEach-Object {"A|$($_.InstanceName)|$([math]::Round($_.CurrentTemperature / 10 - 273.15,1))"}; $rows += Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue | Where-Object {$_.HighPrecisionTemperature -gt 0} | ForEach-Object {"A|$($_.Name)|$([math]::Round($_.HighPrecisionTemperature / 10 - 273.15,1))"}; $rows"#;
-   if let Ok(output)=hidden_command("powershell").args(["-NoLogo","-NoProfile","-NonInteractive","-Command",script]).output(){
+   let mut powershell=hidden_command("powershell");powershell.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",script]);
+   if let Some(output)=command_output_timeout(powershell,Duration::from_secs(15)){
     if output.status.success(){
      for line in String::from_utf8_lossy(&output.stdout).lines(){
       let mut parts=line.split('|');
@@ -621,7 +642,8 @@ fn main(){
   let app_pomodoro=app.handle().clone();
   tauri::async_runtime::spawn(async move {
    loop {
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    if EXITING.load(std::sync::atomic::Ordering::Relaxed){break;}
     pomodoro::tick(&app_pomodoro);
    }
   });
@@ -632,12 +654,21 @@ fn main(){
   }
       desktop::setup(app.handle(),is_safe)?;bar::prepare_desktop_dock(app.handle())?;show_desktop::start(app.handle().clone());desktop::restore(app.handle(),false)?;
   native_taskbar::start(app.handle().clone());
+ power::disable_process_tree_power_throttling();
+ std::thread::spawn(move || loop {
+  std::thread::sleep(Duration::from_secs(2));
+  if EXITING.load(std::sync::atomic::Ordering::Relaxed){break;}
+  if fnmusic::music_is_playing(){power::disable_process_tree_power_throttling();}
+ });
  // Keep Dock visibility maintenance independent from the slower hardware
  // sampling (PowerShell/WMI can block for seconds).
  let apph=app.handle().clone();
- tauri::async_runtime::spawn(async move {
+ // A dedicated OS thread keeps blocking window-manager calls off the shared
+ // tokio workers used by IPC commands.
+ std::thread::spawn(move || {
   loop {
-   tokio::time::sleep(Duration::from_secs(1)).await;
+   std::thread::sleep(Duration::from_secs(1));
+    if EXITING.load(std::sync::atomic::Ordering::Relaxed){break;}
     let Some(w)=apph.get_webview_window("main") else {break};
     bar::maintain(&apph);
    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) {continue}
@@ -648,6 +679,7 @@ fn main(){
  std::thread::spawn(move || {
   loop {
    std::thread::sleep(Duration::from_secs(2));
+    if EXITING.load(std::sync::atomic::Ordering::Relaxed){break;}
     let Some(w)=appm.get_webview_window("main") else {break};
    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) {continue}
    let enabled=appm.state::<Host>().0.lock().is_ok_and(|s|!s.safe && s.cfg.active("monitor") && !s.cfg.hidden.iter().any(|id|id=="monitor"));
@@ -665,4 +697,4 @@ fn main(){
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
   notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout,
   fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url
- ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{native_taskbar::shutdown();toast::shutdown();tray::stop();}})}
+ ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{EXITING.store(true,std::sync::atomic::Ordering::Relaxed);native_taskbar::shutdown();toast::shutdown();tray::stop();show_desktop::shutdown();attention::shutdown();bar::shutdown_hotkeys();}})}

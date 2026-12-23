@@ -9,7 +9,7 @@
 
 use crate::store::Host;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc::{sync_channel, SyncSender},
     OnceLock,
 };
@@ -22,6 +22,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Set only by XStar's own hide-to-tray / hide-desktop actions. Win+D must not
 /// override an explicit hide.
 static USER_HIDDEN: AtomicBool = AtomicBool::new(false);
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 
 pub fn start(app: AppHandle) {
     if STARTED.swap(true, Ordering::SeqCst) {
@@ -32,16 +34,29 @@ pub fn start(app: AppHandle) {
     let (tx, rx) = sync_channel(1);
     let _ = TRANSITION.set(tx);
     std::thread::spawn(move || {
-        while rx.recv().is_ok() {
+        while !STOPPED.load(Ordering::SeqCst) {
+            if rx.recv().is_err() {
+                break;
+            }
+            if STOPPED.load(Ordering::SeqCst) {
+                break;
+            }
             poll(&app);
             for ms in [60, 140, 300] {
+                if STOPPED.load(Ordering::SeqCst) {
+                    return;
+                }
                 let _ = rx.recv_timeout(std::time::Duration::from_millis(ms));
+                if STOPPED.load(Ordering::SeqCst) {
+                    return;
+                }
                 poll(&app);
             }
         }
     });
     #[cfg(windows)]
     std::thread::spawn(|| unsafe {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
         use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, GetMessageW, TranslateMessage, EVENT_SYSTEM_FOREGROUND, MSG,
@@ -59,13 +74,38 @@ pub fn start(app: AppHandle) {
         if hook.is_null() {
             return;
         }
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        HOOK_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
+        if !STOPPED.load(Ordering::SeqCst) {
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
         UnhookWinEvent(hook);
     });
+}
+
+/// Stop the WinEvent hook and transition worker during clean shutdown.
+pub fn shutdown() {
+    STOPPED.store(true, Ordering::SeqCst);
+    if let Some(tx) = TRANSITION.get() {
+        let _ = tx.try_send(());
+    }
+    #[cfg(windows)]
+    {
+        let id = HOOK_THREAD.swap(0, Ordering::SeqCst);
+        if id != 0 {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                    id,
+                    windows_sys::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                    0,
+                    0,
+                );
+            }
+        }
+    }
 }
 
 /// XStar's own hide actions (tray hide, hide desktop, close to tray) call this

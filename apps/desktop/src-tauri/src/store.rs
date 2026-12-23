@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
-use std::{collections::BTreeMap,io::{Cursor,Write},path::Path,sync::Mutex,time::Instant};
+use std::{collections::BTreeMap,io::{Cursor,Write},path::Path,sync::Mutex,time::{Duration,Instant}};
 use sha2::{Sha256,Digest};
 use crate::pomodoro;
 pub type R<T=()> = Result<T,String>;
@@ -187,6 +187,10 @@ pub struct Host(pub Mutex<Store>);
 impl Store{
  pub fn open(path:&Path,safe:bool)->R<Self>{
  let db=Connection::open(path).map_err(|_|"数据库打开失败")?;
+ // Keep the synchronous UI/background polls from blocking on SQLite fsyncs:
+ // WAL + NORMAL keeps writes fast while still being crash-safe for this app.
+ let _=db.busy_timeout(Duration::from_secs(3));
+ let _=db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;");
   db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS pomodoro(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS fnmusic_settings(id INTEGER PRIMARY KEY CHECK(id=1),address TEXT NOT NULL,username TEXT NOT NULL,password TEXT NOT NULL DEFAULT '',token TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS fnmusic_tracks(guid TEXT PRIMARY KEY,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,quality TEXT NOT NULL,duration_ms INTEGER NOT NULL DEFAULT 0,cover_id TEXT);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
  let failures:i32=db.query_row("SELECT attempts FROM startup",[],|r|r.get(0)).map_err(|_|"启动记录损坏")?;
  db.execute("UPDATE startup SET attempts=attempts+1",[]).map_err(|_|"无法写入启动记录")?;

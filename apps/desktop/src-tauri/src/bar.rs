@@ -2,7 +2,7 @@ use crate::{
     desktop,
     store::{Host, R},
 };
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -10,6 +10,10 @@ static MANUAL_POSITION: AtomicBool = AtomicBool::new(false);
 static TRAY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+// Last effective z-order applied to each Dock window: 0 = unknown, 1 = normal,
+// 2 = topmost. Lets the one-second maintenance tick skip redundant Win32 calls.
+static BAR_TOPMOST_APPLIED: AtomicU8 = AtomicU8::new(0);
+static DOCK_TOPMOST_APPLIED: AtomicU8 = AtomicU8::new(0);
 
 // CSS pixels in the WebView map to physical pixels through its own
 // devicePixelRatio. Tauri's window.scale_factor() can report 1 on displays with
@@ -39,12 +43,19 @@ pub async fn hotkeys(app: AppHandle, enabled: Option<bool>) -> R<Vec<String>> {
     Ok(vec![])
 }
 
+/// Release global hotkeys and join the message thread on application exit.
+pub fn shutdown_hotkeys() {
+    #[cfg(windows)]
+    win::shutdown_keys();
+}
+
 fn disable_taskbar(app: &AppHandle) {
     ENABLED.store(false, Ordering::Relaxed);
     MANUAL_POSITION.store(false, Ordering::Relaxed);
     if let Some(bar) = app.get_webview_window("dock") {
         let _ = bar.hide();
     }
+    BAR_TOPMOST_APPLIED.store(0, Ordering::Relaxed);
     #[cfg(windows)]
     let _ = app.run_on_main_thread(win::clear);
     let _ = app.emit("bar-enabled", false);
@@ -116,6 +127,7 @@ pub fn disable(app: &AppHandle) {
     if let Some(bar) = app.get_webview_window("desktop-dock") {
         let _ = bar.hide();
         DOCK_VISIBLE.store(false, Ordering::Relaxed);
+        DOCK_TOPMOST_APPLIED.store(0, Ordering::Relaxed);
         let _ = app.emit("desktop-dock-enabled", false);
     }
     // Restore Explorer's taskbar after every XStar surface is hidden, so its
@@ -157,6 +169,9 @@ pub fn apply_topmost(window: &WebviewWindow, enabled: bool) -> R {
             return Err("无法更新 Dock 窗口层级".into());
         }
     }
+    if window.label() == "dock" {
+        BAR_TOPMOST_APPLIED.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+    }
     Ok(())
 }
 
@@ -186,6 +201,9 @@ pub fn apply_dock_topmost(window: &WebviewWindow, pinned: bool, focused: bool) -
             return Err("无法更新 Dock 窗口层级".into());
         }
     }
+    if window.label() == "desktop-dock" {
+        DOCK_TOPMOST_APPLIED.store(if topmost { 2 } else { 1 }, Ordering::Relaxed);
+    }
     Ok(())
 }
 
@@ -198,7 +216,10 @@ pub fn start_dock_guard(app: AppHandle) {
     if STARTED.swap(true, Ordering::SeqCst) { return; }
     #[cfg(windows)]
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        // 250ms is responsive enough for rare foreign-topmost conflicts while
+        // cutting idle wakeups in half compared with the old 120ms loop.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if crate::show_desktop::is_user_hidden() { continue; }
         let active = match app.state::<Host>().0.lock() {
             Ok(s) => !ENABLED.load(Ordering::Relaxed) && !s.safe && s.cfg.active("dock")
                 && !s.cfg.hidden.iter().any(|id| id == "dock") && s.cfg.dock_always_on_top,
@@ -245,7 +266,7 @@ pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
         Some(w)=>w,
         None=>{DOCK_VISIBLE.store(false,Ordering::Relaxed);return Ok(false)}
     };
-    if !enabled{window.hide().map_err(|e|e.to_string())?;DOCK_VISIBLE.store(false,Ordering::Relaxed);let _=app.emit("desktop-dock-enabled",false);return Ok(false)}
+    if !enabled{window.hide().map_err(|e|e.to_string())?;DOCK_VISIBLE.store(false,Ordering::Relaxed);DOCK_TOPMOST_APPLIED.store(0,Ordering::Relaxed);let _=app.emit("desktop-dock-enabled",false);return Ok(false)}
     // The Dock page owns its measured size and saved anchor. Resizing to the
     // 720x96 creation size here made the window grow downward (and clip the
     // dock) whenever the launcher restored the desktop or opened Start.
@@ -264,6 +285,7 @@ pub fn prepare_desktop_dock(app:&AppHandle)->R {
     let (enabled,topmost,theme)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top,s.cfg.theme.clone())};
     if !enabled || app.get_webview_window("desktop-dock").is_some(){return Ok(())}
     tauri::WebviewWindowBuilder::new(app,"desktop-dock",tauri::WebviewUrl::App("dock.html".into()))
+        .additional_browser_args(crate::BROWSER_ARGS)
         .title("XStar · Dock").decorations(false).shadow(false).transparent(true)
         .resizable(false).skip_taskbar(true).focused(false).inner_size(720.,96.)
         .always_on_top(topmost).visible(true).build().map(|window| {
@@ -410,6 +432,7 @@ fn open_dock_tray_at(app:AppHandle,_dock:WebviewWindow,x:i32,y:i32,width:i32,hei
         Some(w)=>w,
         None=>{
             let w=tauri::WebviewWindowBuilder::new(&app,"dock-tray",tauri::WebviewUrl::App("dock-tray.html".into()))
+                .additional_browser_args(crate::BROWSER_ARGS)
                 .title("XStar · 系统区").decorations(false).shadow(false).transparent(true).resizable(false)
                 .skip_taskbar(true).focused(true).always_on_top(true).visible(true).inner_size(364.,440.).build().map_err(|e|e.to_string())?;
             w
@@ -540,6 +563,7 @@ pub async fn bar_mode(app: AppHandle, enabled: bool) -> R {
                 "dock",
                 tauri::WebviewUrl::App("bar.html".into()),
             )
+            .additional_browser_args(crate::BROWSER_ARGS)
             .title("XStar · 任务栏")
             .decorations(false)
             .shadow(false)
@@ -611,14 +635,22 @@ pub fn maintain(app: &AppHandle) {
             let (enabled,topmost)=app.state::<Host>().0.lock().map(|s|(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock")&&!crate::show_desktop::is_user_hidden(),s.cfg.dock_always_on_top)).unwrap_or((false,false));
             let was_visible=window.is_visible().unwrap_or(false);
             if enabled {
-                if window.is_minimized().unwrap_or(false) { let _=window.unminimize(); }
-                let _=window.show(); DOCK_VISIBLE.store(true,Ordering::Relaxed); let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
-                if !was_visible { let _=app.emit("desktop-dock-enabled",true); }
+                let minimized=window.is_minimized().unwrap_or(false);
+                if minimized { let _=window.unminimize(); }
+                if !was_visible { let _=window.show(); let _=app.emit("desktop-dock-enabled",true); }
+                DOCK_VISIBLE.store(true,Ordering::Relaxed);
+                let desired=if topmost||window.is_focused().unwrap_or(false){2}else{1};
+                if DOCK_TOPMOST_APPLIED.load(Ordering::Relaxed)!=desired {
+                    let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
+                }
             }
             else {
-                let _=window.hide();
+                if was_visible {
+                    let _=window.hide();
+                    let _=app.emit("desktop-dock-enabled",false);
+                }
                 DOCK_VISIBLE.store(false,Ordering::Relaxed);
-                if was_visible { let _=app.emit("desktop-dock-enabled",false); }
+                DOCK_TOPMOST_APPLIED.store(0,Ordering::Relaxed);
             }
         }
         return;
@@ -630,7 +662,10 @@ pub fn maintain(app: &AppHandle) {
             .lock()
             .map(|s| s.cfg.dock_always_on_top)
             .unwrap_or(false);
-        let _ = apply_topmost(&bar, topmost);
+        let desired=if topmost{2}else{1};
+        if BAR_TOPMOST_APPLIED.load(Ordering::Relaxed)!=desired {
+            let _=apply_topmost(&bar, topmost);
+        }
         let _ = fit(&bar);
         #[cfg(windows)]
         if let Ok(Some(m)) = bar.primary_monitor() {
@@ -979,6 +1014,13 @@ mod win {
             registered,
             released,
         })
+    }
+    pub fn shutdown_keys() {
+        let Ok(mut state) = KEYS.lock() else { return; };
+        if let Some(thread) = state.take() {
+            unsafe { PostThreadMessageW(thread.id, WM_APP, 0, 0); }
+            let _ = thread.released.recv_timeout(KEY_TIMEOUT);
+        }
     }
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
