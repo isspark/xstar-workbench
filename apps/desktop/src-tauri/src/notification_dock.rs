@@ -8,6 +8,19 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 
 pub const LABEL: &str = "notification-dock";
 
+/// The tray Dock is normally always-on-top, but yields below a full-screen
+/// application. Keep the Tauri flag and native z-order in sync.
+fn apply_zorder(window: &tauri::WebviewWindow) -> R<()> {
+    let topmost = crate::bar::foreground_fullscreen_window() == 0;
+    window
+        .set_always_on_top(topmost)
+        .map_err(|e| e.to_string())?;
+    if let Ok(hwnd) = window.hwnd() {
+        crate::bar::apply_hwnd_topmost(hwnd.0 as isize, true);
+    }
+    Ok(())
+}
+
 pub fn prepare(app: &AppHandle) -> R<()> {
     if crate::show_desktop::is_user_hidden() {
         if let Some(existing) = app.get_webview_window(LABEL) {
@@ -17,9 +30,10 @@ pub fn prepare(app: &AppHandle) -> R<()> {
     }
     if let Some(existing) = app.get_webview_window(LABEL) {
         let _ = existing.show();
-        let _ = existing.set_always_on_top(true);
+        apply_zorder(&existing)?;
         return Ok(());
     }
+    let topmost = crate::bar::foreground_fullscreen_window() == 0;
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("notification-dock.html".into()))
         .additional_browser_args(crate::BROWSER_ARGS)
         .title("XStar · 通知 Dock")
@@ -30,15 +44,14 @@ pub fn prepare(app: &AppHandle) -> R<()> {
         .skip_taskbar(true)
         .focused(false)
         .inner_size(376., 220.)
-        .always_on_top(true)
+        .always_on_top(topmost)
         .visible(true)
         .build()
         .map_err(|e| e.to_string())?;
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         };
         if let Ok(hwnd) = window.hwnd() {
             let hwnd = hwnd.0 as _;
@@ -50,17 +63,9 @@ pub fn prepare(app: &AppHandle) -> R<()> {
                 GWL_EXSTYLE,
                 style | WS_EX_NOACTIVATE as isize | WS_EX_TOOLWINDOW as isize,
             );
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
         }
     }
+    apply_zorder(&window)?;
     let _ = resize(app, 376., 220., None);
     Ok(())
 }
@@ -243,21 +248,22 @@ fn resize_with(
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
         };
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as _;
+        let hwnd_raw = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         let ok = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
+            hwnd_raw as _,
+            std::ptr::null_mut(),
             x,
             y,
             physical.width as i32,
             physical.height as i32,
-            SWP_NOACTIVATE,
+            SWP_NOACTIVATE | SWP_NOZORDER,
         );
         if ok == 0 {
             return Err("无法调整通知 Dock 窗口".into());
         }
+        crate::bar::apply_hwnd_topmost(hwnd_raw, true);
     }
     #[cfg(not(windows))]
     {
@@ -295,6 +301,34 @@ pub fn notification_dock_resize(
     let preview = anchor_override(edge, offset, inset, x, y, resolved_scale)
         .map(|a| (a.edge, a.offset, a.inset, x, y));
     resize_with(&app, width, height, scale, preview)
+}
+
+#[derive(serde::Serialize)]
+pub struct DockArea {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// Usable screen rectangle for the monitor containing the Notification Dock.
+/// It matches the backend anchor math (including the full monitor while the
+/// native taskbar is hidden).
+#[tauri::command]
+pub fn notification_dock_area(window: tauri::WebviewWindow) -> R<DockArea> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or("无法获取显示器信息")?;
+    let (x, y, width, height) = crate::native_taskbar::monitor_area(&monitor);
+    Ok(DockArea {
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 /// Persists the edge the user dropped the notification dock on. The bar snaps

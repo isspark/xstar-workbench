@@ -75,7 +75,9 @@ pub struct Config{
   #[serde(default="default_true")] pub toast_suppress_native:bool,
   #[serde(default)] pub tray_pinned:Vec<String>,
   #[serde(default)] pub tray_order:Vec<String>,
+  #[serde(default)] pub wallpaper_library:crate::wallpapers::WallpaperLibrary,
   #[serde(default,skip_serializing_if="Option::is_none")] pub shutdown_at:Option<u64>,
+  #[serde(default,skip_serializing_if="Option::is_none")] pub shutdown_action:Option<String>,
  pub app_groups:Option<[Vec<String>;2]>,
  pub cards:Option<Vec<AppCard>>,
  #[serde(default,skip_serializing_if="BTreeMap::is_empty")]

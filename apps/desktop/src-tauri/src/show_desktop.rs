@@ -488,8 +488,7 @@ unsafe fn hide_main(app: &AppHandle) {
 #[cfg(windows)]
 unsafe fn ensure_dock_above(app: &AppHandle, topmost: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        IsIconic, IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE,
     };
 
     let Some(dock) = window_hwnd(app, "desktop-dock") else {
@@ -501,15 +500,7 @@ unsafe fn ensure_dock_above(app: &AppHandle, topmost: bool) {
     }
     crate::bar::set_dock_visible(true);
     if topmost {
-        SetWindowPos(
-            dock,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        crate::bar::apply_hwnd_topmost(dock as isize, true);
     } else {
         place_dock_on_desktop(app, dock);
     }
@@ -521,8 +512,7 @@ unsafe fn ensure_dock_above(app: &AppHandle, topmost: bool) {
 #[cfg(windows)]
 unsafe fn restore_dock_zorder(app: &AppHandle, topmost: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        IsIconic, IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE,
     };
 
     let Some(dock) = window_hwnd(app, "desktop-dock") else {
@@ -533,28 +523,19 @@ unsafe fn restore_dock_zorder(app: &AppHandle, topmost: bool) {
     }
     crate::bar::set_dock_visible(true);
     if topmost {
-        SetWindowPos(
-            dock,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        crate::bar::apply_hwnd_topmost(dock as isize, true);
     } else {
         place_dock_on_desktop(app, dock);
     }
 }
 
-/// The notification (tray) Dock is always-on-top by design, so keeping it on
-/// screen through Show Desktop only requires undoing Explorer's minimize and
-/// reasserting the topmost band.
+/// The notification (tray) Dock normally sits in the topmost band, so keeping
+/// it on screen through Show Desktop only requires undoing Explorer's minimize
+/// and reasserting its z-order (which yields to full-screen applications).
 #[cfg(windows)]
 unsafe fn ensure_tray_dock_above(app: &AppHandle) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        IsIconic, IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE,
     };
 
     let Some(dock) = window_hwnd(app, crate::notification_dock::LABEL) else {
@@ -563,15 +544,7 @@ unsafe fn ensure_tray_dock_above(app: &AppHandle) {
     if IsWindowVisible(dock) == 0 || IsIconic(dock) != 0 {
         ShowWindow(dock, SW_SHOWNOACTIVATE);
     }
-    SetWindowPos(
-        dock,
-        HWND_TOPMOST,
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
+    crate::bar::apply_hwnd_topmost(dock as isize, true);
 }
 
 #[cfg(windows)]

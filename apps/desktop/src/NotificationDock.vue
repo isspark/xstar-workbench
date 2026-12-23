@@ -413,17 +413,26 @@ async function loadTheme(){
     if(cfg?.theme&&typeof cfg.theme==='object')theme.value=cfg.theme
   }catch{/* Keep the defaults when config is not ready. */}
 }
+type DockArea={x:number;y:number;width:number;height:number}
+async function dockArea():Promise<DockArea|null>{
+  try{
+    const area=await invoke<DockArea>('notification_dock_area')
+    if(area&&Number.isFinite(area.x)&&Number.isFinite(area.y)&&area.width>0&&area.height>0)return area
+  }catch{/* Fall back to the Tauri monitor work area. */}
+  const monitor=await currentMonitor().then(value=>value||primaryMonitor())
+  if(!monitor)return null
+  const work=monitor.workArea
+  return {x:work.position.x,y:work.position.y,width:work.size.width,height:work.size.height}
+}
 /** Persist the dropped position so the Dock can be moved freely anywhere on screen. */
 async function saveDockPosition(){
   try{
-    const [pos,size]=await Promise.all([native.outerPosition(),native.outerSize()])
-    const monitor=await currentMonitor().then(value=>value||primaryMonitor())
-    if(!monitor)return
-    const work=monitor.workArea
-    const maxX=work.position.x+Math.max(0,work.size.width-size.width)
-    const maxY=work.position.y+Math.max(0,work.size.height-size.height)
-    const fx=Math.max(work.position.x,Math.min(maxX,Math.round(pos.x)))
-    const fy=Math.max(work.position.y,Math.min(maxY,Math.round(pos.y)))
+    const [pos,size,area]=await Promise.all([native.outerPosition(),native.outerSize(),dockArea()])
+    if(!area)return
+    const maxX=area.x+Math.max(0,area.width-size.width)
+    const maxY=area.y+Math.max(0,area.height-size.height)
+    const fx=Math.max(area.x,Math.min(maxX,Math.round(pos.x)))
+    const fy=Math.max(area.y,Math.min(maxY,Math.round(pos.y)))
     // Store the bottom edge so toasts growing above the bar do not move it.
     const bottom=Math.round(fy+size.height)
     if(fx!==pos.x||fy!==pos.y)await native.setPosition(new PhysicalPosition(fx,fy))
@@ -649,7 +658,7 @@ onUnmounted(()=>{
 
 <style>
 .nd-root,.nd-root *{box-sizing:border-box}
-.nd-root{--accent:#b9a8ff;--ink:#f3f4ff;--muted:#9da3c0;--tray-size:36px;--tray-action:46px;--tray-opacity:92%;--tray-blur:24px;--tray-radius:20px;--tray-border:20%;--tray-shadow:36%;--tray-gap:4px;--nd-width:380px;position:relative;display:flex;flex-direction:column;align-items:stretch;gap:8px;width:var(--nd-width);padding:10px 12px;color:var(--ink);font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;font-size:12px;line-height:1.4;user-select:none;cursor:default}
+.nd-root{--accent:#b9a8ff;--ink:#f3f4ff;--muted:#9da3c0;--tray-size:36px;--tray-action:46px;--tray-opacity:92%;--tray-blur:24px;--tray-radius:20px;--tray-border:20%;--tray-shadow:36%;--tray-gap:4px;--nd-width:380px;position:relative;display:flex;flex-direction:column;align-items:stretch;gap:8px;width:var(--nd-width);padding:10px 12px 0;color:var(--ink);font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;font-size:12px;line-height:1.4;user-select:none;cursor:default}
 .nd-toasts{display:flex;flex-direction:column;gap:8px}
 .nd-toasts:empty{display:none}
 .nd-toast{position:relative;display:flex;align-items:flex-start;gap:11px;width:100%;padding:12px 12px 12px 14px;border:1px solid #ffffff22;border-radius:16px;background:linear-gradient(165deg,#20243ef5,#161a30f5);box-shadow:inset 0 0 18px #04061a80,inset 0 1px 0 #ffffff14;backdrop-filter:blur(24px) saturate(130%);cursor:pointer;overflow:hidden;transition:border-color .16s,transform .16s}

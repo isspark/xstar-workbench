@@ -13,7 +13,33 @@ const fields={
 }
 const dockDefaults={dock:0,dockDirection:0,dockLogo:0,dockSize:37,dockOpacity:48,dockBlur:20,dockBorder:30,dockShadow:20,dockGap:6,dockRadius:20,dockInset:16,dockOffset:50}
 const trayDockDefaults={trayDockEdge:0,trayDockStyle:0,trayDockColor:'#b9a8ff',trayDockSize:36,trayDockOpacity:92,trayDockBlur:24,trayDockRadius:20,trayDockBorder:20,trayDockShadow:36,trayDockGap:4,trayDockOffset:100,trayDockInset:12}
-const wallpaperDefaults={wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:'',photoName:''}
+const wallpaperDefaults={wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',photoName:''}
+let wallpaperLibrary={singles:[],folders:[]},wallpaperLibraryRequest=0
+function refreshWallpaperLibrary(){
+  const invoke=window.__TAURI_INTERNALS__?.invoke
+  if(!invoke)return Promise.resolve(wallpaperLibrary)
+  const request=++wallpaperLibraryRequest
+  return Promise.resolve(invoke('wallpaper_library')).then(view=>{
+    if(request!==wallpaperLibraryRequest)return wallpaperLibrary
+    wallpaperLibrary={singles:Array.isArray(view?.singles)?view.singles:[],folders:Array.isArray(view?.folders)?view.folders:[]}
+    if(typeof draft!=='undefined'&&draft)draw()
+    return wallpaperLibrary
+  }).catch(()=>wallpaperLibrary)
+}
+function librarySingle(id){return (wallpaperLibrary.singles||[]).find(item=>item.id===id)}
+function libraryFolder(id){return (wallpaperLibrary.folders||[]).find(folder=>folder.id===id)}
+function wallpaperSourceOf(t){
+  if(['builtin','single','folder','file','local'].includes(t.wallpaperSource))return t.wallpaperSource
+  return t.photo?'local':Array.isArray(t.wallpapers)&&t.wallpapers.length?(t.wallpaperFolderId?'folder':'file'):'builtin'
+}
+function wallpaperSourceLabel(t){
+  const source=wallpaperSourceOf(t)
+  if(source==='single'){const item=librarySingle(t.wallpaperSourceId);return item?.name||'壁纸管理壁纸'}
+  if(source==='folder'){const folder=libraryFolder(t.wallpaperSourceId);return folder?`${folder.name} · ${folder.items.length} 张`:(t.wallpaperFolder||'壁纸文件夹')}
+  if(source==='local'||t.photo)return t.photoName||'单张本地图片'
+  if(Array.isArray(t.wallpapers)&&t.wallpapers.length)return t.wallpaperFolder?`${t.wallpaperFolder} · ${t.wallpapers.length} 张`:`${t.wallpapers.length} 张图片`
+  return wallNames[t.wall]||'内置壁纸'
+}
 function material(i){return Object.fromEntries(Object.keys(fields).slice(0,5).map((k,j)=>[k,materialProfiles[i][j]]))}
 const initial=()=>[[50,14,100],[1,10,100],[1,91,100],[99,10,100],[99,91,100]]
 function recipe(name,wall,color,style,layout=0,dock=0,font=0,icons=0){
@@ -29,9 +55,68 @@ const photoModes=[
  ['拉伸','fill','按屏幕宽高铺满，图片比例可能改变。'],
  ['居中','none','按导入后的尺寸居中显示，超出屏幕的部分会被裁掉。']
 ]
-let tab=0,mine=false,selected=0,snap=true,undo=[],redo=[],before,drag,renaming=-1,wallpaperTimer=0,wallpaperTimerKey='',wallpaperIndex=0
+let tab=0,mine=false,selected=0,snap=true,undo=[],redo=[],before,drag,renaming=-1,wallpaperTimer=0,wallpaperTimerKey='',wallpaperIndex=0,wallSourceView=''
+let wallLayer=null,wallLayerKey='',wallPending=null,wallPendingKey='',wallTransitionToken=0,wallCleanupTimer=0,wallAutoSwitch=false
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
+function applyWallpaper(wall,t,current){
+ const key=current?`image:${current.src}`:`builtin:${t.wall}`
+ const fit=current?photoModes[t.photoFit??1][1]:'cover'
+ const existing=wallLayer&&wallLayer.isConnected?wallLayer:([...wall.children].filter(el=>el.id!=='motion'&&(el.tagName==='IMG'||el.tagName==='CANVAS')).pop()||null)
+ if(!wallLayer&&existing){
+  if(existing.tagName==='CANVAS'&&!current&&existing===getWall(t.wall)){wallLayer=existing;wallLayerKey=key;existing.classList.add('wall-layer','is-current')}
+  else if(existing.tagName==='IMG'&&current&&existing.getAttribute('src')===current.src){wallLayer=existing;wallLayerKey=key;existing.classList.add('wall-layer','is-current')}
+ }
+ if(wallPending&&wallPendingKey===key){wallPending.style.objectFit=fit;return}
+ if(wallLayer&&wallLayerKey===key){wallLayer.style.objectFit=fit;return}
+ if(wallPending){wallPending.remove();wallPending=null;wallPendingKey=''}
+ clearTimeout(wallCleanupTimer)
+ if(existing&&!wallLayer)existing.classList.add('wall-layer')
+ const next=current?new Image():getWall(t.wall)
+ const auto=wallAutoSwitch
+ const token=++wallTransitionToken
+ next.classList.add('wall-layer','is-pending')
+ if(current){next.alt='';next.decoding='async';next.src=current.src}
+ next.style.objectFit=fit
+ const motion=wall.querySelector('#motion')
+ wall.insertBefore(next,motion||null)
+ wallPending=next;wallPendingKey=key
+ const ready=()=>{
+  if(token!==wallTransitionToken||wallPending!==next)return
+  const previous=wallLayer&&wallLayer.isConnected?wallLayer:(existing&&existing.isConnected?existing:null)
+  const reduce=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  wall.classList.toggle('wall-auto',auto)
+  if(previous&&previous!==next){previous.classList.remove('is-current','is-entering');previous.classList.add('is-leaving');previous.style.zIndex='1'}
+  next.classList.remove('is-pending');next.style.zIndex='2'
+  void next.offsetWidth
+  next.classList.add('is-current')
+  if(!reduce)next.classList.add('is-entering')
+  wallLayer=next;wallLayerKey=key;wallPending=null;wallPendingKey=''
+  const finish=()=>{
+   if(wallLayer!==next)return
+   wallCleanupTimer=0
+   ;[...wall.children].forEach(el=>{if(el!==next&&el.id!=='motion')el.remove()})
+   next.classList.remove('is-entering','is-leaving','is-pending');next.style.zIndex=''
+   wall.classList.remove('wall-auto')
+  }
+  if(reduce){finish();return}
+  wallCleanupTimer=window.setTimeout(finish,auto?1600:980)
+ }
+ if(current){
+  const img=next
+  let started=false
+  const start=()=>{
+   if(started)return;started=true
+   const go=()=>requestAnimationFrame(ready)
+   if(img.decode)img.decode().then(go).catch(go);else go()
+  }
+  if(img.complete&&img.naturalWidth>0)start()
+  else{
+   img.addEventListener('load',start,{once:true})
+   img.addEventListener('error',()=>{if(wallPending!==img)return;wallPending=null;wallPendingKey='';img.remove();wall.classList.remove('wall-auto')},{once:true})
+  }
+ }else requestAnimationFrame(ready)
+}
 function theme(){
   const t=draft||s.theme,body=document.body
  const vertical=t.dockDirection===2||(!t.dockDirection&&t.dock>=2)
@@ -41,17 +126,12 @@ function theme(){
  const vars={accent:t.color,opacity:t.opacity+'%',blur:t.blur+'px',radius:t.radius+'px',edge:t.border+'%',shade:t.shadow+'%',size:t.size+'px','icon-size':(t.size??37)+'px','icon-radius':(t.iconRadius??24)+'%','icon-inner-scale':(t.iconInnerSize??72)/100,'icon-inner-radius':(t.iconInnerRadius??50)+'%','icon-art-radius':(t.iconArtRadius??0)+'%','icon-bg-color':t.iconBgColor||'#ffffff',stroke:(t.stroke??1)+'px','dock-size':(t.dockSize??t.size)+'px','dock-opacity':(t.dockOpacity??t.opacity)+'%','dock-blur':(t.dockBlur??t.blur??20)+'px','dock-border':(t.dockBorder??t.border??30)+'%','dock-shadow':(t.dockShadow??t.shadow??20)+'%','dock-gap':(t.dockGap??6)+'px','dock-inset':(t.dockInset??16)+'px','dock-offset-pct':(t.dockOffset??50)+'%'}
  for(const [k,v] of Object.entries(vars))body.style.setProperty('--'+k,v)
  body.style.setProperty('--dock-fraction',(t.dockOffset??50)/100)
-  const wall=$('#wall'),old=wall.firstElementChild
+  const wall=$('#wall')
   const wallpapers=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers:(t.photo?[{src:t.photo,name:'本地图片'}]:[])
   const current=wallpapers.length?wallpapers[wallpaperIndex%wallpapers.length]:null
-  if(current){
-   let img=old
-   if(old.tagName!=='IMG'||old.getAttribute('src')!==current.src){img=new Image();img.alt='';img.src=current.src;old.replaceWith(img)}
-   img.style.objectFit=photoModes[t.photoFit??1][1]
-  }
-  else if(old!==getWall(t.wall))old.replaceWith(getWall(t.wall))
+  applyWallpaper(wall,t,current)
   const timerKey=JSON.stringify([wallpapers.map(v=>v.src),t.wallpaperMode,t.wallpaperInterval,t.wallpaperOrder])
-  if(timerKey!==wallpaperTimerKey){clearInterval(wallpaperTimer);wallpaperTimerKey=timerKey;wallpaperIndex=0;if(wallpapers.length>1&&t.wallpaperMode===1)wallpaperTimer=window.setInterval(()=>{wallpaperIndex=t.wallpaperOrder===1?Math.floor(Math.random()*wallpapers.length):(wallpaperIndex+1)%wallpapers.length;theme()},Math.max(3,t.wallpaperInterval||12)*1000)}
+  if(timerKey!==wallpaperTimerKey){clearInterval(wallpaperTimer);wallpaperTimerKey=timerKey;wallpaperIndex=0;if(wallpapers.length>1&&t.wallpaperMode===1)wallpaperTimer=window.setInterval(()=>{wallpaperIndex=t.wallpaperOrder===1?Math.floor(Math.random()*wallpapers.length):(wallpaperIndex+1)%wallpapers.length;wallAutoSwitch=true;try{theme()}finally{wallAutoSwitch=false}},Math.max(3,t.wallpaperInterval||12)*1000)}
  wall.style.filter=`${filters[t.tint]==='none'?'':filters[t.tint]} brightness(${100-t.dim}%)`
  wall.dataset.motion=t.motion
   setMotion(t.motion)
@@ -100,13 +180,14 @@ function change(patch){
 function travel(from,to){if(!from.length)return;to.push(draft);draft=from.pop();draw()}
 function studio(startTab=0){
   dlg.close();draft=structuredClone(s.theme);undo=[];redo=[];mine=false;tab=startTab;before=drag=null;selected=blocks().find(([el])=>el.textContent)?.[1]??0
+ foldState.clear();foldDefaults.clear();wallSourceView=''
  document.querySelectorAll('#desk button').forEach(b=>b.disabled=true)
  document.body.classList.add('editing');workshop.hidden=false
   workshop.innerHTML=`<div id="bar"><div class="brand">${icon('palette')}<b>主题工坊</b><span class="live">修改即时生效</span></div><div class="tools"><button id="back" data-do="undo" title="撤销 Ctrl Z">${icon('undo-2')}</button><button id="forward" data-do="redo" title="重做 Ctrl Y">${icon('redo-2')}</button></div><div class="bar-actions"><button data-do="name" title="另存为主题">${icon('bookmark')}<span>另存为</span></button><button data-do="exit" class="ghost">取消</button><button data-do="apply" class="primary">${icon('check')}应用主题</button></div></div>
- <div id="studioBody"><aside id="library"><div id="libraryHead"><span>主题库</span><div><button data-do="import" title="导入主题包">${icon('upload')}</button><button data-do="export" title="导出当前主题包">${icon('download')}</button></div></div><div id="gallery"></div></aside><section id="inspector"><div id="tabs"></div><div id="params"></div><div id="studioFoot"><button data-do="reset">${icon('rotate-ccw')}恢复默认</button><span>调整会立即生效，应用后才保存</span></div></section></div>
-  <input hidden type="file" id="uploadPhoto" accept="image/jpeg,image/png,image/webp,image/gif"><input hidden type="file" id="uploadFolder" webkitdirectory directory multiple accept="image/jpeg,image/png,image/webp,image/gif"><input hidden type="file" id="uploadSet" accept=".json"></input>`
-  $('#uploadPhoto').onchange=loadFile;$('#uploadFolder').onchange=loadFile;$('#uploadSet').onchange=loadFile
- draw();$('#tabs button[aria-pressed=true]')?.focus()
+ <div id="studioBody"><aside id="library"><div id="libraryHead"><div class="library-title"><span>主题库</span><small>点击切换，实时预览</small></div><div><button data-do="import" title="导入主题包" aria-label="导入主题包">${icon('upload')}</button><button data-do="export" title="导出当前主题包" aria-label="导出当前主题包">${icon('download')}</button></div></div><div id="gallery"></div></aside><section id="inspector"><div id="tabs"></div><div id="params"></div><div id="studioFoot"><button data-do="reset">${icon('rotate-ccw')}恢复默认</button><span>调整会立即生效，应用后才保存</span></div></section></div>
+  <input hidden type="file" id="uploadSet" accept=".json"></input>`
+  $('#uploadSet').onchange=loadFile
+ draw();$('#tabs button[aria-pressed=true]')?.focus();void refreshWallpaperLibrary()
 }
 function leave(apply){
   if(apply){s.theme=draft;save()}
@@ -120,54 +201,127 @@ function leave(apply){
 const control=(cmd,label,active=false,title='')=>`<button data-do="${cmd}" aria-pressed="${active}" ${title?`aria-label="${title}" title="${title}"`:''}>${label}</button>`
 const groupTitle=(title,value='')=>`<h4>${title}<span>${value}</span></h4>`
 const groupOptions=(key,arr,cls='')=>`<div class="picks ${cls}">${arr.map((v,i)=>control(key+':'+i,v,draft[key]===i)).join('')}</div>`
+const foldDefaults=new Map(),foldState=new Map()
+const fieldLabel=text=>`<div class="field-label">${text}</div>`
+const panelIntro=(title,desc,meta='')=>`<header class="panel-intro"><div><h3>${title}</h3><p>${desc}</p></div>${meta?`<span>${meta}</span>`:''}</header>`
+const card=(title,desc,body,iconName='sliders-horizontal')=>`<section class="setting-card"><header class="setting-head"><span class="setting-icon">${icon(iconName)}</span><div><b>${title}</b>${desc?`<p>${desc}</p>`:''}</div></header><div class="setting-body">${body}</div></section>`
+function fold(key,title,desc,body,iconName='sliders-horizontal',{open=true,value=''}={}){
+ foldDefaults.set(key,open)
+ const isOpen=foldState.has(key)?foldState.get(key):open
+ return `<section class="setting-card collapsible${isOpen?' open':''}"><button type="button" class="fold-head" data-do="fold:${key}" aria-expanded="${isOpen}"><span class="setting-icon">${icon(iconName)}</span><span class="fold-title"><b>${title}</b>${desc?`<small>${desc}</small>`:''}</span><span class="fold-meta">${value?`<span class="fold-value" title="${esc(value)}">${esc(value)}</span>`:''}${icon('chevron-down')}</span></button>${isOpen?`<div class="setting-body">${body}</div>`:''}</section>`
+}
+function selectField(key,arr,label='',current){
+ const value=current??draft[key]
+ return `<label class="select-field">${label?`<span>${esc(label)}</span>`:''}<select data-select="${key}" aria-label="${esc(label||key)}">${arr.map((item,i)=>{const [text,val]=Array.isArray(item)?item:[item,i];return `<option value="${val}"${val===value?' selected':''}>${esc(text)}</option>`}).join('')}</select>${icon('chevron-down')}</label>`
+}
+const thumbSrc=(src,width=360)=>/^https?:/i.test(src)?`${src}${src.includes('?')?'&':'?'}thumb=1&w=${width}`:src
 function thumbnail(t){
  const local=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers[0].src:t.photo
  const fit=local?photoModes[t.photoFit??1][1]:'cover'
- return `<img style="filter:${filters[t.tint]};object-fit:${fit}" alt="" src="${local||proof(t.wall)}">`
+ return `<img loading="lazy" decoding="async" style="filter:${filters[t.tint]};object-fit:${fit}" alt="" src="${local?thumbSrc(local):proof(t.wall)}">`
 }
 function range(key,label){let [text,min,max,unit]=fields[key],v=key==='scale'?draft.positions[selected][2]:draft[key];label=label||text;return `<label class="slider">${label}<input aria-label="${label}" data-val="${key}" type="range" min="${min}" max="${max}" value="${v}"><span>${v}${unit}</span></label>`}
 function panel(){
  const t=draft
  const shapedIcon=t.icons===2||t.icons===3||t.icons===4,layeredIcon=t.icons===5,tileIcon=shapedIcon||layeredIcon,iconBg=t.iconBg??0
  const iconChoices=[['原色',0],['单色',1],['圆角方形',4],['双层',5]],iconActive=v=>t.icons===v||(v===4&&(t.icons===2||t.icons===3))
- if(tab===0)return groupTitle('整体色调',themes[colors.indexOf(t.color)]||'自定义')+`<div class="tones">${colors.map((v,i)=>control('color:'+i,`<i style="background:${v}"></i>`,v===t.color,themes[i])).join('')}</div><label class="custom"><input type="color" aria-label="自定义主题色" data-val="color" value="${t.color}"><span>${t.color.toUpperCase()}</span>${icon('pipette')}</label>`+
- groupTitle('设计风格')+groupOptions('style',styles.map((v,i)=>`<i class="sample sample${i}">${icon(['layers','terminal','cloud','zap','droplets','minus','settings','scan'][i])}</i>${v}`),'samples')+groupTitle('桌面字体')+groupOptions('font',['系统','等宽','衬线'])+groupTitle('应用图标')+`<div class="picks">${iconChoices.map(([label,value])=>control('icons:'+value,label,iconActive(value))).join('')}</div>`+range('size',layeredIcon?'外层大小':'图标大小')+range('iconArtRadius')+(layeredIcon?range('iconRadius','外层圆角')+range('iconInnerSize')+range('iconInnerRadius'):shapedIcon?range('iconRadius'):'')+(tileIcon?groupTitle('图标背景')+groupOptions('iconBg',['跟随主题','透明','液态玻璃','深色玻璃','自定义'])+(iconBg===4?`<label class="custom" style="--swatch:${t.iconBgColor||'#ffffff'}"><input type="color" aria-label="图标背景颜色" data-val="iconBgColor" value="${t.iconBgColor||'#ffffff'}"><span>${(t.iconBgColor||'#ffffff').toUpperCase()}</span>${icon('pipette')}</label>`:''):'')
-    if(tab===3){
-   const verticalDock=draft.dockDirection===2||(!draft.dockDirection&&draft.dock>=2)
-   const logoPosition=verticalDock?['顶部','中间','底部']:['左边','中间','右边']
-   return groupTitle('位置与排列')+`<div class="picks">${control('dockDirection:1','横向',!verticalDock)}${control('dockDirection:2','纵向',verticalDock)}</div>`+
-   groupTitle('LOGO 位置')+groupOptions('dockLogo',logoPosition)+
-   groupTitle('Dock 外观')+range('dockSize')+range('dockGap')+range('dockRadius')+range('dockOpacity')+range('dockBlur')+range('dockBorder')+range('dockShadow')+
-   `<div class="picks">${control('dockReset','恢复 Dock 默认值')}</div><p>拖动桌面 Dock 可自由调整位置。这里独立设置桌面 Dock 的排列方向、图标、圆角、背景、描边与阴影，不影响桌面组件；不透明度只控制背景，为 0 时仍可按「Dock 描边」独立显示边框。图标样式在「外观 → 应用图标」中调整。开启独立任务栏时，桌面 Dock 暂时隐藏。</p>`
+ if(tab===0){
+  const colorName=themes[colors.indexOf(t.color)]||'自定义'
+  const activeIcon=iconChoices.find(([,value])=>iconActive(value))||iconChoices[0]
+  const toneBody=`<div class="tones">${colors.map((v,i)=>control('color:'+i,`<i style="background:${v}"></i>`,v===t.color,themes[i])).join('')}</div><label class="custom"><input type="color" aria-label="自定义主题色" data-val="color" value="${t.color}"><span>${t.color.toUpperCase()}</span>${icon('pipette')}</label>`
+  const styleBody=groupOptions('style',styles.map((v,i)=>`<i class="sample sample${i}">${icon(['layers','terminal','cloud','zap','droplets','minus','settings','scan'][i])}</i>${v}`),'samples')
+  const fontBody=selectField('font',['系统','等宽','衬线'])
+  const iconSizeControls=`<div class="slider-grid">${range('size',layeredIcon?'外层大小':'图标大小')}${range('iconArtRadius')}${layeredIcon?range('iconRadius','外层圆角')+range('iconInnerSize')+range('iconInnerRadius'):shapedIcon?range('iconRadius'):''}</div>`
+  const iconBody=`${selectField('icons',iconChoices,'图标形状',activeIcon[1])}${iconSizeControls}${tileIcon?`${selectField('iconBg',['跟随主题','透明','液态玻璃','深色玻璃','自定义'],'图标背景')}${iconBg===4?`<label class="custom" style="--swatch:${t.iconBgColor||'#ffffff'}"><input type="color" aria-label="图标背景颜色" data-val="iconBgColor" value="${t.iconBgColor||'#ffffff'}"><span>${(t.iconBgColor||'#ffffff').toUpperCase()}</span>${icon('pipette')}</label>`:''}`:''}`
+  return panelIntro('主题风格','选择主题色与设计风格；字体和图标可在下方按需展开调整。')+
+   card('主题色调',`当前：${colorName}，影响强调色、高亮和边框。`,toneBody,'palette')+
+   card('设计风格','决定面板、卡片与 Dock 的材质和质感。',styleBody,'layers')+
+   fold('appearance-font','桌面字体','仅影响桌面时钟和标题文字。',fontBody,'sliders-horizontal',{open:false,value:['系统','等宽','衬线'][t.font]||'系统'})+
+   fold('appearance-icons','应用图标','调整形状、尺寸、圆角与背景。',iconBody,'layers',{open:false,value:`${activeIcon[0]} · ${t.size}px`})
+ }
+ if(tab===1){
+  const local=Array.isArray(t.wallpapers)?t.wallpapers:[]
+  const source=wallpaperSourceOf(t)
+  const singles=wallpaperLibrary.singles||[]
+  const folders=wallpaperLibrary.folders||[]
+  const single=!local.length&&t.photo?{src:t.photo,name:t.photoName||'本地图片',single:true}:null
+  const entries=local.length?local.map((v,i)=>({...v,index:i})):single?[{...single,index:0}]:[]
+  const currentIndex=local.length?wallpaperIndex%local.length:0
+  const fromLibrary=source==='single'||source==='folder'
+  const sourceCover=t.photo||local[0]?.src||proof(t.wall)
+  const sourceKind=source==='builtin'?`内置壁纸 · ${wallNames[t.wall]||''}`:source==='folder'?`文件夹 · ${local.length} 张`:source==='single'?'单张壁纸':'本地图片'
+  const sourceView=wallSourceView||(source==='folder'?'folder':source==='single'?'single':'builtin')
+  const builtinGrid=`<div class="wall-grid builtin">${wallNames.map((name,i)=>`<button type="button" class="wall-tile${source==='builtin'&&t.wall===i?' active':''}" data-do="wall:${i}" aria-pressed="${source==='builtin'&&t.wall===i}" title="${esc(name)}"><img src="${proof(i)}" alt=""><span>${esc(name)}</span></button>`).join('')}</div>`
+  const folderGrid=folders.length?`<div class="wall-folder-grid">${folders.map(folder=>{
+   const cover=folder.items[0]?.src
+   const active=source==='folder'&&t.wallpaperSourceId===folder.id
+   return `<button type="button" class="wall-folder-card${active?' active':''}" data-do="wallFolder:${esc(folder.id)}" aria-pressed="${active}" title="${esc(folder.path||folder.name)}"><span class="wall-folder-cover">${cover?`<img src="${esc(thumbSrc(cover))}" alt="" loading="lazy" decoding="async" draggable="false">`:icon('folder')}<span class="wall-count">${folder.items.length}</span></span><span class="wall-folder-name">${esc(folder.name)}</span><small>${folder.missing?'文件夹不可用':`${folder.items.length} 张图片 · 自动轮播`}</small></button>`
+  }).join('')}</div>`:'<div class="wall-empty-note">还没有添加文件夹，可在「壁纸管理」中添加。</div>'
+  const singleGrid=singles.length?`<div class="wall-grid">${singles.map(item=>{
+   const active=source==='single'&&t.wallpaperSourceId===item.id
+   return `<button type="button" class="wall-tile${active?' active':''}" data-do="wallSingle:${esc(item.id)}" aria-pressed="${active}" title="${esc(item.path||item.name)}"><img src="${esc(thumbSrc(item.src))}" alt="" loading="lazy" decoding="async" fetchpriority="low" draggable="false"><span>${esc(item.name)}</span></button>`
+  }).join('')}</div>`:'<div class="wall-empty-note">还没有单独壁纸，可在「壁纸管理」中添加。</div>'
+  const queue=entries.length?`<div class="wall-queue">${entries.map(v=>`<div class="wall-item${v.index===currentIndex?' active':''}"><img src="${esc(thumbSrc(v.src))}" alt="" loading="lazy" decoding="async" draggable="false"><span title="${esc(v.name||'图片')}">${esc(v.name||'图片')}</span>${entries.length>1?`<button type="button" data-do="wallPick:${v.index}" aria-label="预览 ${esc(v.name||'图片')}" title="设为当前显示">${icon('eye')}</button>`:''}${fromLibrary?'':`<button type="button" data-do="${v.single?'wallRemoveSingle':'wallRemove:'+v.index}" aria-label="移除图片" title="移除">${icon('x')}</button>`}</div>`).join('')}</div>`:''
+  const sourceTabs=`<div class="source-tabs" role="tablist" aria-label="壁纸来源分类">${[['builtin','内置壁纸','image',wallNames.length],['folder','文件夹','folder',folders.length],['single','我的壁纸','image-plus',singles.length]].map(([id,label,ic,count])=>`<button type="button" class="${sourceView===id?'active':''}" data-do="wallSource:${id}" role="tab" aria-selected="${sourceView===id}">${icon(ic)}${label}<span class="tab-count">${count}</span></button>`).join('')}</div>`
+  const sourcePanel=sourceView==='builtin'?builtinGrid:sourceView==='folder'?folderGrid:singleGrid
+  const sourceBody=`<div class="source-current"><span class="source-thumb"><img src="${esc(thumbSrc(sourceCover))}" alt="" loading="lazy" decoding="async" style="filter:${filters[t.tint]}"></span><div><b>${esc(wallpaperSourceLabel(t))}</b><small>${sourceKind}</small></div><button type="button" class="wall-link-btn" data-do="openWallpapers">${icon('image-plus')}壁纸管理</button><button type="button" class="wall-refresh-btn" data-do="refreshWalls" title="刷新壁纸库" aria-label="刷新壁纸库">${icon('refresh-cw')}</button></div>${sourceTabs}<div class="source-panel">${sourcePanel}</div>`
+  const displayBlocks=[]
+  if(t.photo||local.length){
+   const cols=[selectField('photoFit',photoModes.map(m=>m[0]),'图片显示方式')]
+   if(local.length>1)cols.push(selectField('wallpaperMode',['单张显示','自动轮播'],'轮播方式'))
+   displayBlocks.push(`<div class="field-grid">${cols.join('')}</div>`)
+   if(local.length>1&&t.wallpaperMode===1){
+    displayBlocks.push(`<div class="field-grid">${selectField('wallpaperOrder',['按顺序','随机播放'],'播放顺序')}</div>`)
+    displayBlocks.push(`<div class="slider-grid single">${range('wallpaperInterval')}</div>`)
+   }
+   displayBlocks.push(`<p class="field-help">${photoModes[t.photoFit??1][2]}</p>`)
   }
-  if(tab===4)return groupTitle('托盘 Dock 外观')+groupOptions('trayDockStyle',['深色玻璃','液态玻璃','极简墨色','霓虹光晕','浅色玻璃'])+`<label class="custom" style="--swatch:${t.trayDockColor||'#b9a8ff'}"><input type="color" aria-label="托盘主题色" data-val="trayDockColor" value="${t.trayDockColor||'#b9a8ff'}"><span>${(t.trayDockColor||'#b9a8ff').toUpperCase()}</span>${icon('pipette')}</label>`+range('trayDockSize')+range('trayDockGap')+range('trayDockRadius')+range('trayDockOpacity')+range('trayDockBlur')+range('trayDockBorder')+range('trayDockShadow')+
-   `<div class="picks">${control('trayDockReset','恢复托盘 Dock 默认值')}</div><p>托盘 Dock 只显示你固定的图标，其余图标在展开面板中查看；拖动 Dock 上的固定图标可调整顺序。不透明度只控制背景，为 0 时仍可按「托盘描边」独立显示边框。拖动托盘 Dock 可自由移动，位置会自动保留。</p>`
-  if(tab===1){
-   const local=t.wallpapers||[]
-   const single=!local.length&&t.photo?{src:t.photo,name:t.photoName||'本地图片',single:true}:null
-   const entries=local.length?local.map((v,i)=>({...v,index:i})):single?[{...single,index:0}]:[]
-   const currentIndex=local.length?wallpaperIndex%local.length:0
-   const fitOptions=(t.photo||local.length)?groupTitle('图片显示方式')+groupOptions('photoFit',photoModes.map(m=>m[0]))+`<p>${photoModes[t.photoFit??1][2]}</p>`:''
-   const queue=entries.length?`<div class="wall-queue">${entries.map(v=>`<div class="wall-item${v.index===currentIndex?' active':''}"><img src="${v.src}" alt=""><span title="${esc(v.name||'图片')}">${esc(v.name||'图片')}</span>${v.single?'':`<button data-do="wallPick:${v.index}" aria-label="预览 ${esc(v.name||'图片')}" title="设为当前显示">${icon('eye')}</button>`}<button data-do="${v.single?'wallRemoveSingle':'wallRemove:'+v.index}" aria-label="移除图片" title="移除">${icon('x')}</button></div>`).join('')}</div>`:''
-   const source=local.length?`${local.length} 张图片`:t.photo?(t.photoName||'单张本地图片'):wallNames[t.wall]
-   const carousel=local.length?groupOptions('wallpaperOrder',['按顺序','随机播放'])+range('wallpaperInterval'):'<p>选择文件夹后，可设置图片轮播顺序和切换时间。</p>'
-   return groupTitle('壁纸来源',source)+
-    `<div class="picks wall-actions">${control('photo',icon('image-plus')+'添加图片')}${control('folder',icon('folder-open')+'添加文件夹')}${control('wallClear',icon('trash-2')+'清除本地壁纸')}</div>`+
-    queue+fitOptions+groupTitle('文件夹轮播')+
-    `<div class="picks">${control('wallpaperMode:0','单张显示',t.wallpaperMode!==1)}${control('wallpaperMode:1','自动轮播',t.wallpaperMode===1)}</div>`+
-    carousel+groupTitle('动态效果','壁纸上的轻量氛围动画')+groupOptions('motion',['静止','星尘','光晕'])+`<p>${['关闭动态效果，只保留静态壁纸。','微光星尘在壁纸上缓慢漂浮、明灭，像夜色中的浮尘。','柔和的多层光晕缓慢游走、呼吸，随主题色生成极光般的氛围。'][t.motion]||''}</p>`+range('dim')+groupTitle('壁纸着色')+groupOptions('tint',['原图','冰蓝','松石','琥珀','灰度'],'wrap')
-  }
-  return groupTitle('组件外观',styles[t.style])+['opacity','blur','radius','stroke','border','shadow'].map(key=>range(key)).join('')+`<div class="picks">${control('defaults',icon('rotate-ccw')+'恢复当前风格参数')}</div><p>这里只调整桌面组件（时钟、卡片等）；桌面 Dock 与托盘 Dock 的外观请在各自的「桌面 Dock」「托盘 Dock」页签中独立设置。不透明度只控制组件背景，边框由「描边强度」独立控制。</p>`
+  const motionLabels=['静止','星尘','光晕'],tintLabels=['原图','冰蓝','松石','琥珀','灰度']
+  const motionBody=`<div class="field-grid">${selectField('motion',motionLabels,'动态效果')}${selectField('tint',tintLabels,'壁纸着色')}</div><p class="field-help">${['关闭动态效果，只保留静态壁纸。','微光星尘缓慢漂浮、明灭。','柔和光晕缓慢游走，随主题色变化。'][t.motion]||''}</p><div class="slider-grid single">${range('dim')}</div>`
+  const effectSummary=`${motionLabels[t.motion]||'静止'} · ${tintLabels[t.tint]||'原图'}${t.dim?` · 压暗 ${t.dim}%`:''}`
+  return panelIntro('壁纸与氛围','选择壁纸来源，按需调整显示方式、轮播和动态效果。')+
+   card('壁纸来源','',sourceBody,'image')+
+   (entries.length?fold('wall-current','当前壁纸',`共 ${entries.length} 张${fromLibrary?' · 来自壁纸管理':' · 本地图片'}`,queue,'eye',{open:entries.length<=4,value:`${entries.length} 张`}):'')+
+   (displayBlocks.length?card('显示与轮播','',displayBlocks.join(''),'image'):'')+
+   fold('wall-effect','动态与着色','叠加轻量氛围动画、压暗与色调。',motionBody,'droplets',{open:false,value:effectSummary})
+ }
+ if(tab===2)return panelIntro('桌面组件','调整时钟、卡片等组件的材质与边框，不影响 Dock 与壁纸。')+
+  card('组件外观','',`${fieldLabel('材质与透明度')}<div class="slider-grid">${['opacity','blur','radius'].map(key=>range(key)).join('')}</div>${fieldLabel('边框与阴影')}<div class="slider-grid">${['stroke','border','shadow'].map(key=>range(key)).join('')}</div><div class="setting-actions"><button type="button" data-do="defaults">${icon('rotate-ccw')}恢复当前风格参数</button></div>`,'sliders-horizontal')
+ if(tab===3){
+  const verticalDock=draft.dockDirection===2||(!draft.dockDirection&&draft.dock>=2)
+  const logoPosition=verticalDock?['顶部','中间','底部']:['左边','中间','右边']
+  const positionBody=`<div class="field-grid">${selectField('dockDirection',[['横向',1],['纵向',2]],'排列方向',verticalDock?2:1)}${selectField('dockLogo',logoPosition,'LOGO 位置')}</div>`
+  const sizeBody=`<div class="slider-grid">${range('dockSize')}${range('dockGap')}${range('dockRadius')}</div>`
+  const effectBody=`<div class="slider-grid">${range('dockOpacity')}${range('dockBlur')}${range('dockBorder')}${range('dockShadow')}</div><p class="field-help">不透明度只控制背景，为 0 时仍可单独显示「Dock 描边」。</p>`
+  return panelIntro('桌面 Dock','设置快捷栏的方向、Logo 位置、尺寸与玻璃效果；拖动 Dock 可调整位置。')+
+   card('位置与排列','',positionBody,'panel-bottom')+
+   fold('dock-size','尺寸与间距','调整图标大小、间距与背景圆角。',sizeBody,'layers',{open:true,value:`图标 ${t.dockSize}px · 圆角 ${t.dockRadius}px`})+
+   fold('dock-effect','背景与效果','设置不透明度、模糊、描边与阴影。',effectBody,'layers',{open:false,value:`${t.dockOpacity}% · 模糊 ${t.dockBlur}px`})+
+   `<div class="panel-footer-note"><button type="button" data-do="dockReset">${icon('rotate-ccw')}恢复 Dock 默认值</button><span>图标样式在「主题 → 应用图标」调整；开启独立任务栏时桌面 Dock 会隐藏。</span></div>`
+ }
+ if(tab===4){
+  const styleBody=`${selectField('trayDockStyle',['深色玻璃','液态玻璃','极简墨色','霓虹光晕','浅色玻璃'],'材质风格')}${fieldLabel('主题强调色')}<label class="custom" style="--swatch:${t.trayDockColor||'#b9a8ff'}"><input type="color" aria-label="托盘主题色" data-val="trayDockColor" value="${t.trayDockColor||'#b9a8ff'}"><span>${(t.trayDockColor||'#b9a8ff').toUpperCase()}</span>${icon('pipette')}</label>`
+  const sizeBody=`<div class="slider-grid">${range('trayDockSize')}${range('trayDockGap')}${range('trayDockRadius')}</div>`
+  const effectBody=`<div class="slider-grid">${range('trayDockOpacity')}${range('trayDockBlur')}${range('trayDockBorder')}${range('trayDockShadow')}</div><p class="field-help">不透明度只控制背景，为 0 时仍可单独显示「托盘描边」。</p>`
+  return panelIntro('托盘 Dock','设置固定托盘图标悬浮栏的材质、尺寸与效果；拖动可移动并自动保留位置。')+
+   card('托盘风格','',styleBody,'layers')+
+   fold('tray-size','尺寸与间距','调整图标大小、间距与背景圆角。',sizeBody,'sliders-horizontal',{open:true,value:`图标 ${t.trayDockSize}px · 圆角 ${t.trayDockRadius}px`})+
+   fold('tray-effect','背景与效果','设置不透明度、模糊、描边与阴影。',effectBody,'layers',{open:false,value:`${t.trayDockOpacity}% · 模糊 ${t.trayDockBlur}px`})+
+   `<div class="panel-footer-note"><button type="button" data-do="trayDockReset">${icon('rotate-ccw')}恢复托盘 Dock 默认值</button><span>托盘 Dock 只显示固定的图标；拖动固定图标可调整顺序。</span></div>`
+ }
+ return ''
 }
 function gallery(){let arr=mine?s.saved:sets
  return `<div class="collection">${control('sets','精选主题',!mine)}${control('mine','我的主题 '+s.saved.length,mine)}</div><div class="theme-grid">${arr.map((t,i)=>`<div class="theme-card">${control('choose:'+i,`<span class="theme-thumb">${thumbnail(t)}</span><span class="theme-name">${esc(t.name)}</span>`,equal(draft,t))}${mine?`<div class="theme-actions">${control('rename:'+i,icon('pencil'),false,'重命名')}${control('delete:'+i,icon('trash-2'),false,'删除')}</div>`:''}</div>`).join('')||`<button class="theme-empty" data-do="name">${icon('plus')}另存当前主题</button>`}</div>`
 }
 function draw(){
  let active=document.activeElement.dataset.do
+ const params=$('#params'),scrollTop=params?.scrollTop??0
  $('#gallery').innerHTML=gallery()
- $('#tabs').innerHTML=['外观','壁纸','细调','桌面 Dock','托盘 Dock'].map((v,i)=>control('tab:'+i,icon(['palette','image','sliders-horizontal','panel-bottom','layers'][i])+v,tab===i)).join('')
+ $('#tabs').innerHTML=['主题','壁纸','组件','桌面 Dock','托盘 Dock'].map((v,i)=>control('tab:'+i,icon(['palette','image','sliders-horizontal','panel-bottom','layers'][i])+v,tab===i)).join('')
  theme()
  $('#params').innerHTML=panel();lucide.createIcons({root:workshop});refresh()
+ if(params)params.scrollTop=scrollTop
  if(active)workshop.querySelector(`[data-do="${active}"]`)?.focus({preventScroll:true})
 }
 // Coordinates are percentages of the available travel, sizes are desktop CSS
@@ -218,17 +372,30 @@ function run(cmd){
  case 'defaults':return change({...material(draft.style),size:37,stroke:1})
  case 'dockReset':return change({dockDirection:1,dockLogo:dockDefaults.dockLogo,dockSize:dockDefaults.dockSize,dockOpacity:dockDefaults.dockOpacity,dockBlur:material(draft.style).blur,dockBorder:material(draft.style).border,dockShadow:material(draft.style).shadow,dockGap:dockDefaults.dockGap,dockRadius:dockDefaults.dockRadius})
  case 'trayDockReset':return change({...trayDockDefaults})
-  case 'tab':tab=i;$('#params').scrollTop=0;break
+  case 'tab':tab=i;$('#params').scrollTop=0;if(tab===1)void refreshWallpaperLibrary();break
+  case 'fold':{const current=foldState.has(index)?foldState.get(index):(foldDefaults.get(index)??true);foldState.set(index,!current);break}
  case 'mine':case 'sets':mine=key==='mine';$('#gallery').scrollTop=0;break
  case 'choose':return change((mine?s.saved:sets)[i])
  case 'style':return change({style:i,...material(i)})
  case 'color':return change({color:colors[i]})
-  case 'wall':return change({wall:i,photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',tint:0})
-  case 'photo':return $('#uploadPhoto').click()
-  case 'folder':return $('#uploadFolder').click()
-  case 'wallClear':return change({photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:''})
-  case 'wallRemoveSingle':return change({photo:'',photoName:'',wallpaperMode:0})
-  case 'wallRemove':{const list=[...(draft.wallpapers||[])];list.splice(i,1);wallpaperIndex=0;return change({wallpapers:list,wallpaperMode:list.length?draft.wallpaperMode:0,wallpaperFolder:list.length?draft.wallpaperFolder:'',photo:list.length?draft.photo:'',photoName:list.length?draft.photoName:''})}
+  case 'wallSource':wallSourceView=index;break
+  case 'wall':wallSourceView='';return change({wall:i,photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',tint:0})
+  case 'wallSingle':{
+   const item=librarySingle(index);if(!item)break
+   wallSourceView='';wallpaperIndex=0
+   return change({photo:'',photoName:'',wallpapers:[{name:item.name,src:item.src}],wallpaperMode:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'single',wallpaperSourceId:item.id,tint:0})
+  }
+  case 'wallFolder':{
+   const folder=libraryFolder(index);if(!folder)break
+   const list=folder.items.map(item=>({name:item.name,src:item.src}))
+   wallSourceView='';wallpaperIndex=0
+   return change({photo:'',photoName:'',wallpapers:list,wallpaperMode:list.length>1?1:0,wallpaperFolder:folder.name,wallpaperFolderId:folder.id,wallpaperSource:'folder',wallpaperSourceId:folder.id,wallpaperOrder:draft.wallpaperOrder??0,wallpaperInterval:Math.max(3,Math.min(3600,draft.wallpaperInterval||12)),tint:0})
+  }
+  case 'refreshWalls':void refreshWallpaperLibrary();return
+  case 'openWallpapers':if(typeof window.xstarOpenWallpaperManager==='function')window.xstarOpenWallpaperManager();else toast('请前往「设置 → 壁纸管理」');return
+  case 'wallClear':return change({photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:''})
+  case 'wallRemoveSingle':return change({photo:'',photoName:'',wallpaperMode:0,wallpaperSource:'builtin',wallpaperSourceId:''})
+  case 'wallRemove':{const list=[...(draft.wallpapers||[])];list.splice(i,1);wallpaperIndex=0;return change({wallpapers:list,wallpaperMode:list.length?draft.wallpaperMode:0,wallpaperFolder:list.length?draft.wallpaperFolder:'',wallpaperFolderId:list.length?draft.wallpaperFolderId:'',wallpaperSource:list.length?draft.wallpaperSource:'builtin',wallpaperSourceId:list.length?draft.wallpaperSourceId:'',photo:list.length?draft.photo:'',photoName:list.length?draft.photoName:''})}
   case 'wallPick':wallpaperIndex=i;break
  case 'import':return $('#uploadSet').click()
  case 'export':return exportTheme()
@@ -252,14 +419,19 @@ workshop.oninput=e=>{
    before??=draft;const el=selectedBlock(),box=measure(el);box[dimension]=+e.target.value
   draft=setFrame(draft,el,box);e.target.nextElementSibling.textContent=e.target.value+'px';refresh();return
  }
+ if(e.target.matches?.('select'))return
  const k=e.target.dataset.val;if(!k)return
   before??=draft;const textual=k==='color'||k==='iconBgColor'||k==='trayDockColor',value=textual?e.target.value:+e.target.value
  const next={...draft,[k]:value}
  if(['trayDockEdge','trayDockOffset','trayDockInset'].includes(k)){delete next.trayDockX;delete next.trayDockY;delete next.trayDockTopMode}
  draft=next
- e.target.nextElementSibling.textContent=textual?value.toUpperCase():value+fields[k][3];if(k==='iconBgColor'||k==='trayDockColor')e.target.closest('.custom')?.style.setProperty('--swatch',value);refresh()
+ const out=e.target.nextElementSibling;if(out)out.textContent=textual?value.toUpperCase():value+fields[k][3];if(k==='iconBgColor'||k==='trayDockColor')e.target.closest('.custom')?.style.setProperty('--swatch',value);refresh()
 }
-workshop.onchange=e=>{if(before&&(e.target.dataset.val||e.target.dataset.frame)){remember(before);before=null;draw()}}
+workshop.onchange=e=>{
+ const selectKey=e.target.dataset.select
+ if(selectKey){run(selectKey+':'+e.target.value);return}
+ if(before&&(e.target.dataset.val||e.target.dataset.frame)){remember(before);before=null;draw()}
+}
 let persistLayout
 function desktopChange(next){
  const old=s.theme;s.theme=next;theme()
@@ -306,9 +478,14 @@ function validatePack(data){
   // square at 50% and 0%. Migrate older themes so their look stays the same.
   if(t.icons===2){t.icons=4;t.iconRadius=50}
   else if(t.icons===3){t.icons=4;t.iconRadius=0}
-  const image=/^data:image\/(?:jpeg|png|webp|gif);base64,[a-z0-9+/]+=*$/i
-  if(data.version!==1||!t||typeof t.name!=='string'||!t.name.trim()||t.name.length>28||typeof t.color!=='string'||!/^#[\da-f]{6}$/i.test(t.color)||typeof t.photo!=='string'||(t.photo&&!image.test(t.photo))||typeof t.photoName!=='string'||t.photoName.length>255)throw Error()
-  if(!Array.isArray(t.wallpapers)||t.wallpapers.length>80||!Number.isInteger(t.wallpaperInterval)||t.wallpaperInterval<3||t.wallpaperInterval>3600||typeof t.wallpaperFolder!=='string'||t.wallpaperFolder.length>260||t.wallpapers.some(v=>!v||typeof v.name!=='string'||v.name.length>255||!image.test(v.src)))throw Error()
+  const dataImage=/^data:image\/(?:jpeg|png|webp|gif);base64,[a-z0-9+/]+=*$/i
+  const libraryImage=/^http:\/\/wallpaper\.localhost\/(?:single\/[a-f0-9]{16,64}|folder\/[a-f0-9]{16,64}\/[A-Za-z0-9_-]+)$/
+  const wallpaperImage=value=>dataImage.test(value)||libraryImage.test(value)
+  if(data.version!==1||!t||typeof t.name!=='string'||!t.name.trim()||t.name.length>28||typeof t.color!=='string'||!/^#[\da-f]{6}$/i.test(t.color)||typeof t.photo!=='string'||(t.photo&&!dataImage.test(t.photo))||typeof t.photoName!=='string'||t.photoName.length>255)throw Error()
+  if(!Array.isArray(t.wallpapers)||t.wallpapers.length>300||!Number.isInteger(t.wallpaperInterval)||t.wallpaperInterval<3||t.wallpaperInterval>3600||typeof t.wallpaperFolder!=='string'||t.wallpaperFolder.length>260||typeof t.wallpaperFolderId!=='string'||t.wallpaperFolderId.length>128||typeof t.wallpaperSourceId!=='string'||t.wallpaperSourceId.length>128||t.wallpapers.some(v=>!v||typeof v.name!=='string'||v.name.length>255||!wallpaperImage(v.src)))throw Error()
+  const hasWallpaperSource=data.theme&&typeof data.theme==='object'&&Object.prototype.hasOwnProperty.call(data.theme,'wallpaperSource')
+  if(hasWallpaperSource&&!['builtin','single','folder','file','local'].includes(t.wallpaperSource))throw Error()
+  if(!hasWallpaperSource)t.wallpaperSource=t.photo?'local':t.wallpapers.length?(t.wallpaperFolderId?'folder':'file'):'builtin'
  for(let [k,n] of Object.entries(limits))if(!Number.isInteger(t[k])||t[k]<0||t[k]>n)throw Error()
  for(let [k,[,min,max]] of Object.entries(fields)){
   if(k==='scale')continue
@@ -325,7 +502,7 @@ function validatePack(data){
   if(!/^[0-4]:[a-zA-Z0-9-]{1,60}$/.test(key)||!Array.isArray(values)||![4,5].includes(values.length)||!values.every((v,i)=>Number.isFinite(v)&&v>=0&&v<=(i<2?100:32768)))throw Error()
  }
  if(!Array.isArray(t.positions)||t.positions.length!==5||!t.positions.every(row=>Array.isArray(row)&&row.length===3&&row.every((v,j)=>Number.isFinite(v)&&(j===2?v>=70&&v<=125:v>=0&&v<=100))))throw Error()
-  const kept={...Object.fromEntries(Object.keys(sets[0]).map(k=>[k,t[k]])),wallpapers:t.wallpapers,wallpaperMode:t.wallpaperMode,wallpaperInterval:t.wallpaperInterval,wallpaperOrder:t.wallpaperOrder,wallpaperFolder:t.wallpaperFolder}
+  const kept={...Object.fromEntries(Object.keys(sets[0]).map(k=>[k,t[k]])),wallpapers:t.wallpapers,wallpaperMode:t.wallpaperMode,wallpaperInterval:t.wallpaperInterval,wallpaperOrder:t.wallpaperOrder,wallpaperFolder:t.wallpaperFolder,wallpaperFolderId:t.wallpaperFolderId,wallpaperSource:t.wallpaperSource,wallpaperSourceId:t.wallpaperSourceId}
   // The Dock's dragged position is not part of the style schema, but it must
   // survive a preview or an applied theme. Otherwise the next dock resize
   // falls back to the edge anchor and the dock jumps.
@@ -333,72 +510,18 @@ function validatePack(data){
   for(const k of ['trayDockX','trayDockY','trayDockTopMode'])if(Number.isFinite(t[k]))kept[k]=t[k]
   return kept
 }
-const IMAGE_TYPES=['image/jpeg','image/png','image/webp','image/gif']
-const MIME_BY_EXT={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif'}
-function imageType(file){
- const type=(file.type||'').toLowerCase()
- if(IMAGE_TYPES.includes(type))return type
- const ext=(file.name.split('.').pop()||'').toLowerCase()
- return MIME_BY_EXT[ext]||''
-}
-function readWallpaper(file){
- return new Promise((resolve,reject)=>{
-  const typed=file.type?file:new File([file],file.name,{type:imageType(file)})
-  const r=new FileReader();r.onload=()=>resolve(String(r.result));r.onerror=()=>reject(Error());r.readAsDataURL(typed)
- })
-}
-// Large camera photos can easily be tens of megabytes each. Re-encode only
-// oversized bitmaps so folders stay responsive and fit in the theme store.
-async function encodeWallpaper(file,{maxDimension,quality,minBytes}){
- const type=imageType(file)
- if(!type)throw Error()
- if(file.size<=minBytes||type==='image/gif')return readWallpaper(file)
- try{
-  const bitmap=await createImageBitmap(file)
-  const scale=Math.min(1,maxDimension/Math.max(bitmap.width,bitmap.height))
-  if(scale>=1){bitmap.close?.();return readWallpaper(file)}
-  const canvas=document.createElement('canvas')
-  canvas.width=Math.max(1,Math.round(bitmap.width*scale))
-  canvas.height=Math.max(1,Math.round(bitmap.height*scale))
-  canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height)
-  bitmap.close?.()
-  let encoded=canvas.toDataURL('image/webp',quality)
-  if(!encoded.startsWith('data:image/webp'))encoded=canvas.toDataURL('image/jpeg',quality)
-  return encoded
- }catch{return readWallpaper(file)}
-}
 async function loadFile(e){
  const input=e.target
- // Read the FileList before clearing the input: resetting `value` empties it,
- // which used to make folder imports arrive as an empty image list.
  const files=[...input.files];input.value=''
  const f=files[0];if(!f)return
  const original=draft
  try{
    if(f.size>24*1024*1024)throw Error()
-  let photo,pack
-  if(input.id==='uploadSet'){
-   pack=validatePack(JSON.parse(await f.text()));photo=pack.photo
-   if(photo){let img=new Image();img.src=photo;await img.decode()}
-   }else if(input.id==='uploadFolder'){
-    const picked=files.filter(v=>imageType(v)).slice(0,80)
-    if(!picked.length||picked.some(v=>v.size>24*1024*1024)||picked.reduce((n,v)=>n+v.size,0)>96*1024*1024)throw Error()
-    const list=(await Promise.all(picked.map(v=>encodeWallpaper(v,{maxDimension:2560,quality:.82,minBytes:900*1024}).then(src=>({name:v.name,src})).catch(()=>null)))).filter(Boolean)
-    if(!list.length||original!==draft)throw Error()
-    wallpaperIndex=0
-    change({photo:'',photoName:'',wallpapers:list,wallpaperMode:1,wallpaperFolder:picked[0].webkitRelativePath?.split('/')[0]||'已选择文件夹',wallpaperOrder:0,wallpaperInterval:12})
-    toast(`已添加 ${list.length} 张壁纸`);return
-   }else{
-    photo=await encodeWallpaper(f,{maxDimension:3840,quality:.88,minBytes:2*1024*1024})
-    if(original!==draft)return
-    if(!photo||photo.length>34*1024*1024)throw Error()
-    wallpaperIndex=0
-    change({photo,photoName:f.name.slice(0,255),wallpapers:[],wallpaperMode:0,wallpaperFolder:'',tint:0})
-    toast('已添加本地壁纸');return
-  }
-  if(original!==draft)return
-   if(!photo||photo.length>34*1024*1024)throw Error()
-    change(pack||{photo,photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',tint:0});if(pack)toast('已载入主题，可另存为我的主题')
+   if(input.id!=='uploadSet')return
+   const pack=validatePack(JSON.parse(await f.text()))
+   if(pack.photo){const img=new Image();img.src=pack.photo;await img.decode()}
+   if(original!==draft)return
+   change(pack);toast('已载入主题，可另存为我的主题')
  }catch{toast('请检查文件格式或缩小文件后重试')}
 }
 

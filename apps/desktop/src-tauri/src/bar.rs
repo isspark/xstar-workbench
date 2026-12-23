@@ -15,6 +15,37 @@ static DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 static BAR_TOPMOST_APPLIED: AtomicU8 = AtomicU8::new(0);
 static DOCK_TOPMOST_APPLIED: AtomicU8 = AtomicU8::new(0);
 
+/// Foreground window when a full-screen application currently covers its
+/// monitor; zero otherwise. Docks use this to avoid floating over games, videos
+/// and other full-screen windows.
+pub fn foreground_fullscreen_window() -> isize {
+    #[cfg(windows)]
+    {
+        win::foreground_fullscreen_window() as isize
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+pub fn foreground_fullscreen() -> bool {
+    foreground_fullscreen_window() != 0
+}
+
+/// Apply a Win32 window's topmost state, yielding below any active full-screen
+/// foreground application. Shared by the desktop Dock and the tray Dock.
+pub fn apply_hwnd_topmost(hwnd: isize, want_topmost: bool) {
+    #[cfg(windows)]
+    {
+        win::apply_hwnd_topmost(hwnd as _, want_topmost, win::foreground_fullscreen_window());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, want_topmost);
+    }
+}
+
 // CSS pixels in the WebView map to physical pixels through its own
 // devicePixelRatio. Tauri's window.scale_factor() can report 1 on displays with
 // custom scaling, which made CSS-sized windows shrink to 1/ratio of their
@@ -175,31 +206,17 @@ pub fn apply_topmost(window: &WebviewWindow, enabled: bool) -> R {
     Ok(())
 }
 
-/// Independent Dock z-order: pinned docks stay topmost; otherwise the Dock is
-/// only topmost while it owns focus and returns to normal window order on blur.
-pub fn apply_dock_topmost(window: &WebviewWindow, pinned: bool, focused: bool) -> R {
-    let topmost = pinned || focused;
+/// Independent Dock z-order: the Dock is topmost only while the user pinned it
+/// and no full-screen application owns the foreground. Focus never promotes an
+/// unpinned Dock, so clicking the unpin button takes effect immediately.
+pub fn apply_dock_topmost(window: &WebviewWindow, pinned: bool) -> R {
+    let topmost = pinned && !foreground_fullscreen();
     let _ = window.set_always_on_bottom(false);
     let _ = window.set_always_on_top(topmost);
     #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE,
-        };
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-        let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        if SetWindowPos(
-            hwnd,
-            insert_after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        ) == 0 {
-            return Err("无法更新 Dock 窗口层级".into());
-        }
+    {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        apply_hwnd_topmost(hwnd, pinned);
     }
     if window.label() == "desktop-dock" {
         DOCK_TOPMOST_APPLIED.store(if topmost { 2 } else { 1 }, Ordering::Relaxed);
@@ -215,20 +232,62 @@ pub fn start_dock_guard(app: AppHandle) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) { return; }
     #[cfg(windows)]
-    std::thread::spawn(move || loop {
-        // 250ms is responsive enough for rare foreign-topmost conflicts while
-        // cutting idle wakeups in half compared with the old 120ms loop.
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        if crate::show_desktop::is_user_hidden() { continue; }
-        let active = match app.state::<Host>().0.lock() {
-            Ok(s) => !ENABLED.load(Ordering::Relaxed) && !s.safe && s.cfg.active("dock")
-                && !s.cfg.hidden.iter().any(|id| id == "dock") && s.cfg.dock_always_on_top,
-            Err(_) => false,
-        };
-        if !active { continue; }
-        let hwnd = DOCK_HWND.load(Ordering::Relaxed);
-        if hwnd == 0 { continue; }
-        win::ensure_dock_above_foreign_topmost(hwnd);
+    std::thread::spawn(move || {
+        let mut tray_topmost: Option<bool> = None;
+        let mut was_fullscreen = false;
+        loop {
+            // 250ms keeps full-screen enter/exit and foreign-topmost conflicts
+            // responsive without meaningful idle load.
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if crate::show_desktop::is_user_hidden() { continue; }
+            let (desktop_active, desktop_pinned, tray_enabled) = match app.state::<Host>().0.lock() {
+                Ok(s) => (
+                    !ENABLED.load(Ordering::Relaxed)
+                        && !s.safe
+                        && s.cfg.active("dock")
+                        && !s.cfg.hidden.iter().any(|id| id == "dock"),
+                    s.cfg.dock_always_on_top,
+                    !s.safe && s.cfg.tray_dock_enabled,
+                ),
+                Err(_) => (false, false, false),
+            };
+            let fullscreen = win::foreground_fullscreen_window();
+            let is_fullscreen = !fullscreen.is_null();
+            if is_fullscreen && !was_fullscreen {
+                crate::notification_panel::hide(&app);
+                crate::dock_popup::hide(&app);
+                hide_tray_window(&app);
+            }
+            was_fullscreen = is_fullscreen;
+
+            if desktop_active {
+                let raw = DOCK_HWND.load(Ordering::Relaxed);
+                if raw != 0 && win::is_visible(raw) {
+                    win::apply_hwnd_topmost(raw as _, desktop_pinned, fullscreen);
+                    let want = desktop_pinned && !is_fullscreen;
+                    DOCK_TOPMOST_APPLIED.store(if want { 2 } else { 1 }, Ordering::Relaxed);
+                    if want {
+                        win::ensure_dock_above_foreign_topmost(raw);
+                    }
+                }
+            }
+
+            if tray_enabled {
+                if let Some(window) = app.get_webview_window(crate::notification_dock::LABEL) {
+                    let raw = window.hwnd().map(|handle| handle.0 as isize).unwrap_or(0);
+                    if raw != 0 && win::is_visible(raw) {
+                        let want = !is_fullscreen;
+                        if tray_topmost != Some(want) {
+                            let _ = window.set_always_on_top(want);
+                            tray_topmost = Some(want);
+                        }
+                        win::apply_hwnd_topmost(raw as _, true, fullscreen);
+                    }
+                }
+            } else {
+                tray_topmost = None;
+            }
+        }
     });
     #[cfg(not(windows))]
     let _ = app;
@@ -275,7 +334,7 @@ pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
     }
     window.show().map_err(|e|e.to_string())?;
     DOCK_VISIBLE.store(true,Ordering::Relaxed);
-    let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
+    let _=apply_dock_topmost(&window,topmost);
     window.show().map_err(|e|e.to_string())?;
     let _=app.emit("desktop-dock-enabled",true);
     Ok(true)
@@ -284,16 +343,17 @@ pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
 pub fn prepare_desktop_dock(app:&AppHandle)->R {
     let (enabled,topmost,theme)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top,s.cfg.theme.clone())};
     if !enabled || app.get_webview_window("desktop-dock").is_some(){return Ok(())}
+    let effective_topmost=topmost&&!foreground_fullscreen();
     tauri::WebviewWindowBuilder::new(app,"desktop-dock",tauri::WebviewUrl::App("dock.html".into()))
         .additional_browser_args(crate::BROWSER_ARGS)
         .title("XStar · Dock").decorations(false).shadow(false).transparent(true)
         .resizable(false).skip_taskbar(true).focused(false).inner_size(720.,96.)
-        .always_on_top(topmost).visible(true).build().map(|window| {
+        .always_on_top(effective_topmost).visible(true).build().map(|window| {
             DOCK_VISIBLE.store(true, Ordering::Relaxed);
             if let Ok(hwnd) = window.hwnd() {
                 DOCK_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
             }
-            let _=apply_dock_topmost(&window,topmost,false);
+            let _=apply_dock_topmost(&window,topmost);
             start_dock_guard(app.clone());
             // The page keeps its content invisible and asks for the measured
             // size before revealing, so this only gives the native window a
@@ -304,7 +364,7 @@ pub fn prepare_desktop_dock(app:&AppHandle)->R {
             window.on_window_event(move |event|{
                 if let tauri::WindowEvent::Focused(focused)=event {
                     let pinned=h.state::<Host>().0.lock().map(|s|s.cfg.dock_always_on_top).unwrap_or(false);
-                    let _=apply_dock_topmost(&event_window,pinned,*focused);
+                    let _=apply_dock_topmost(&event_window,pinned);
                     if !*focused { let _=h.emit("desktop-dock-blur",()); }
                 }
             });
@@ -353,7 +413,7 @@ pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool,scale:
         window.set_size(tauri::PhysicalSize::new(new_size.width,new_size.height)).map_err(|e|e.to_string())?;
         window.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
     }
-    apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false))?;
+    apply_dock_topmost(&window,topmost)?;
     // Do not clip the Dock with SetWindowRgn: setting a window region makes
     // DWM turn off non-client rendering for this window, so the classic white
     // title bar is painted over the Dock as soon as it receives focus. The
@@ -639,9 +699,9 @@ pub fn maintain(app: &AppHandle) {
                 if minimized { let _=window.unminimize(); }
                 if !was_visible { let _=window.show(); let _=app.emit("desktop-dock-enabled",true); }
                 DOCK_VISIBLE.store(true,Ordering::Relaxed);
-                let desired=if topmost||window.is_focused().unwrap_or(false){2}else{1};
+                let desired=if topmost&&!foreground_fullscreen(){2}else{1};
                 if DOCK_TOPMOST_APPLIED.load(Ordering::Relaxed)!=desired {
-                    let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
+                    let _=apply_dock_topmost(&window,topmost);
                 }
             }
             else {
@@ -823,6 +883,90 @@ mod win {
                 .replace('/', "\\")
                 .to_lowercase();
             path.starts_with("c:\\windows\\")
+        }
+    }
+
+    pub fn is_visible(raw: isize) -> bool {
+        unsafe { IsWindowVisible(raw as HWND) != 0 }
+    }
+
+    pub fn foreground_fullscreen_window() -> HWND {
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() || window == GetShellWindow() || window == GetDesktopWindow() {
+                return std::ptr::null_mut();
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(window, &mut pid);
+            if pid == 0 || pid == std::process::id() {
+                return std::ptr::null_mut();
+            }
+            if IsWindowVisible(window) == 0 || IsIconic(window) != 0 || IsZoomed(window) != 0 {
+                return std::ptr::null_mut();
+            }
+            let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            if monitor.is_null() {
+                return std::ptr::null_mut();
+            }
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return std::ptr::null_mut();
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(window, &mut rect) == 0 {
+                return std::ptr::null_mut();
+            }
+            let area = info.rcMonitor;
+            if rect.left <= area.left
+                && rect.top <= area.top
+                && rect.right >= area.right
+                && rect.bottom >= area.bottom
+            {
+                window
+            } else {
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    /// Make `hwnd` topmost only when `want_topmost` is true and no full-screen
+    /// app is in the foreground. While full-screen, leave the window below the
+    /// full-screen window instead of raising it through HWND_NOTOPMOST.
+    pub fn apply_hwnd_topmost(hwnd: HWND, want_topmost: bool, fullscreen: HWND) {
+        unsafe {
+            if hwnd.is_null() {
+                return;
+            }
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let topmost = want_topmost && fullscreen.is_null();
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let is_topmost = ex_style & WS_EX_TOPMOST as u32 != 0;
+            if topmost {
+                if !is_topmost {
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                }
+                return;
+            }
+            if !is_topmost {
+                return;
+            }
+            if fullscreen.is_null() {
+                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                return;
+            }
+            let fullscreen_topmost =
+                GetWindowLongPtrW(fullscreen, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST as u32 != 0;
+            if fullscreen_topmost {
+                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            } else {
+                // Inserting directly below a non-topmost full-screen window
+                // clears our topmost flag without jumping above the app.
+                let _ = SetWindowPos(hwnd, fullscreen, 0, 0, 0, 0, flags);
+            }
         }
     }
 

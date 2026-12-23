@@ -132,6 +132,10 @@ fn apply_inner(app: &AppHandle, full: bool) {
             return;
         }
         if ensure_guard(&mut guard).is_ok() {
+            #[cfg(windows)]
+            unsafe {
+                reclaim_primary_work_area();
+            }
             return;
         }
     }
@@ -240,7 +244,58 @@ unsafe fn hide_native_taskbar() -> bool {
         ShowWindow(*taskbar, SW_HIDE);
     }
     HIDDEN.store(true, Ordering::SeqCst);
+    reclaim_primary_work_area();
     !visible.is_empty()
+}
+
+/// Hiding Explorer's taskbar does not release its AppBar reservation, so
+/// maximized windows and window snapping still stop at the old taskbar strip.
+/// Expand the primary monitor's work area to the whole screen while XStar owns
+/// the hidden native taskbar; showing the taskbar restores Explorer's area.
+#[cfg(windows)]
+unsafe fn reclaim_primary_work_area() {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{
+            GetSystemMetrics, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN,
+            SPI_GETWORKAREA, SPI_SETWORKAREA,
+        },
+    };
+
+    let width = GetSystemMetrics(SM_CXSCREEN);
+    let height = GetSystemMetrics(SM_CYSCREEN);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let mut current = RECT::default();
+    if SystemParametersInfoW(
+        SPI_GETWORKAREA,
+        0,
+        &mut current as *mut RECT as *mut std::ffi::c_void,
+        0,
+    ) != 0
+        && current.left == 0
+        && current.top == 0
+        && current.right == width
+        && current.bottom == height
+    {
+        return;
+    }
+    let mut full = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    // Apply silently. Both SPIF_SENDCHANGE and a WM_SETTINGCHANGE broadcast
+    // make Explorer recompute its AppBar reservation and snap the work area
+    // back to the hidden taskbar strip.
+    let _ = SystemParametersInfoW(
+        SPI_SETWORKAREA,
+        0,
+        &mut full as *mut RECT as *mut std::ffi::c_void,
+        0,
+    );
 }
 
 fn restore_now() -> bool {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {AppWindow,ArrowUpRight,Check,ChevronDown,Clock3,Ellipsis,File,Folder,FolderPlus,LayoutGrid,Moon,PanelBottom,Pin,PinOff,Power,Search,SearchX,Timer,X} from 'lucide-vue-next'
+import {AppWindow,ArrowUpRight,Check,ChevronDown,Clock3,Ellipsis,File,Folder,FolderPlus,LayoutGrid,Moon,PanelBottom,Pin,PinOff,Power,RotateCw,Search,SearchX,Timer,X} from 'lucide-vue-next'
 import ProgramIcon from './ProgramIcon.vue'
 import {fileKey} from './fileLibrary'
 import {alphabetic,refreshPrograms,launchProgram,loadIcons,readRecent,clearRecent,programName,type Card} from './programs'
@@ -22,7 +22,9 @@ const history=ref(readRecent()),favorites=ref<string[]>([])
 const root=ref<HTMLElement>(),list=ref<HTMLElement>(),search=ref<HTMLInputElement>(),popup=ref<HTMLElement>()
 const selected=ref(''),menu=ref<{row:Result;key:string;left:number;top:number}>(),indexOpen=ref(false)
 const expanded=ref(false)
-const powerOpen=ref(false),powerMode=ref<'menu'|'schedule'>('menu'),shutdownLeft=ref<number|null>(null),shutdownMinutes=ref(30),powerBusy=ref(false)
+type PowerAction='shutdown'|'restart'
+type PowerStatus={remaining:number;action:PowerAction}
+const powerOpen=ref(false),powerMode=ref<'menu'|'schedule-shutdown'|'schedule-restart'>('menu'),shutdownLeft=ref<number|null>(null),shutdownAction=ref<PowerAction|null>(null),shutdownMinutes=ref(30),powerBusy=ref(false)
 const presets=[15,30,60,120]
 try{
   const ids=JSON.parse(localStorage.getItem('xstar-start-pins')??'[]')
@@ -86,6 +88,9 @@ function formatCountdown(total:number){
   return hours?`${hours}:${pad(minutes)}:${pad(rest)}`:`${pad(minutes)}:${pad(rest)}`
 }
 const countdown=computed(()=>shutdownLeft.value==null?'':formatCountdown(shutdownLeft.value))
+const powerLabel=computed(()=>shutdownAction.value==='restart'?'重启':'关机')
+const scheduleIsRestart=computed(()=>powerMode.value==='schedule-restart')
+const scheduleAction=computed<PowerAction>(()=>scheduleIsRestart.value?'restart':'shutdown')
 function dismiss(){menu.value=undefined;indexOpen.value=false;powerOpen.value=false;powerMode.value='menu'}
 function outside(e:Event){
   if(!(e.target as Element).closest('.start-flyout,.start-more,.start-index-toggle,.start-power-toggle'))dismiss()
@@ -98,31 +103,38 @@ function togglePower(){
   menu.value=undefined;indexOpen.value=false
   powerOpen.value=!powerOpen.value;powerMode.value='menu'
 }
-function openSchedule(){
-  powerMode.value=powerMode.value==='schedule'?'menu':'schedule'
-  if(powerMode.value==='schedule'&&shutdownLeft.value!=null)shutdownMinutes.value=Math.max(1,Math.ceil(shutdownLeft.value/60))
+function openSchedule(action:PowerAction){
+  const target=action==='restart'?'schedule-restart':'schedule-shutdown'
+  powerMode.value=powerMode.value===target?'menu':target
+  if(powerMode.value!=='menu'&&shutdownLeft.value!=null&&shutdownAction.value===action)shutdownMinutes.value=Math.max(1,Math.ceil(shutdownLeft.value/60))
 }
 async function refreshShutdownStatus(){
-  try{shutdownLeft.value=await invoke<number|null>('shutdown_status')}catch{/* Keep the last known state if status cannot be read. */}
+  try{
+    const status=await invoke<PowerStatus|null>('shutdown_status')
+    shutdownLeft.value=status?.remaining??null
+    shutdownAction.value=status?.action??null
+  }catch{/* Keep the last known state if status cannot be read. */}
 }
-async function power(action:'shutdown'|'hibernate'){
+async function power(action:PowerAction|'hibernate'){
   if(powerBusy.value)return
   if(action==='shutdown'&&!confirm('确定要立刻关机吗？'))return
+  if(action==='restart'&&!confirm('确定要立刻重启吗？'))return
   powerBusy.value=true
   try{
     await invoke('power_action',{action})
-    if(action==='shutdown')shutdownLeft.value=null
+    if(action==='shutdown'||action==='restart'){shutdownLeft.value=null;shutdownAction.value=null}
     powerOpen.value=false
     emit('done')
   }catch(e){emit('error',e)}finally{powerBusy.value=false}
 }
 async function schedulePowerOff(){
   if(powerBusy.value)return
+  const action=scheduleAction.value,label=action==='restart'?'重启':'关机'
   const minutes=Math.floor(Number(shutdownMinutes.value))
-  if(!Number.isFinite(minutes)||minutes<1||minutes>43200){emit('error','定时关机时间需为 1 到 43200 分钟');return}
+  if(!Number.isFinite(minutes)||minutes<1||minutes>43200){emit('error',`定时${label}时间需为 1 到 43200 分钟`);return}
   powerBusy.value=true
   try{
-    await invoke('schedule_shutdown',{seconds:minutes*60})
+    await invoke(action==='restart'?'schedule_restart':'schedule_shutdown',{seconds:minutes*60})
     await refreshShutdownStatus()
     powerMode.value='menu'
   }catch(e){emit('error',e)}finally{powerBusy.value=false}
@@ -130,7 +142,7 @@ async function schedulePowerOff(){
 async function cancelShutdown(){
   if(powerBusy.value)return
   powerBusy.value=true
-  try{await invoke('cancel_shutdown');shutdownLeft.value=null;powerMode.value='menu'}
+  try{await invoke('cancel_shutdown');shutdownLeft.value=null;shutdownAction.value=null;powerMode.value='menu'}
   catch(e){emit('error',e)}finally{powerBusy.value=false}
 }
 function resetSearch(){query.value='';search.value?.focus()}
@@ -243,18 +255,20 @@ onUnmounted(()=>{
         <button v-if="query" aria-label="清空搜索" @click="resetSearch"><X/></button>
       </div>
       <div class="start-power-wrap">
-        <button type="button" class="start-power-toggle" :class="{scheduled:shutdownLeft!=null}" :aria-expanded="powerOpen" :aria-label="shutdownLeft!=null?'电源选项，距离定时关机 '+countdown:'电源选项'" :title="shutdownLeft!=null?'定时关机剩余 '+countdown:'电源选项'" @click="togglePower">
+        <button type="button" class="start-power-toggle" :class="{scheduled:shutdownLeft!=null}" :aria-expanded="powerOpen" :aria-label="shutdownLeft!=null?'电源选项，距离定时'+powerLabel+' '+countdown:'电源选项'" :title="shutdownLeft!=null?'定时'+powerLabel+'剩余 '+countdown:'电源选项'" @click="togglePower">
           <Power/>
           <span v-if="shutdownLeft!=null" class="start-power-count">{{countdown}}</span>
         </button>
         <div v-if="powerOpen" class="start-flyout start-power" role="menu" aria-label="电源选项">
-          <div v-if="shutdownLeft!=null" class="start-power-active" role="status"><Timer/><span><b>{{countdown}}</b> 后关机</span><button type="button" :disabled="powerBusy" @click="cancelShutdown">取消</button></div>
+          <div v-if="shutdownLeft!=null" class="start-power-active" role="status"><Timer/><span><b>{{countdown}}</b> 后{{powerLabel}}</span><button type="button" :disabled="powerBusy" @click="cancelShutdown">取消</button></div>
           <button type="button" role="menuitem" :disabled="powerBusy" @click="power('shutdown')"><Power/>立刻关机</button>
-          <button type="button" role="menuitem" :disabled="powerBusy" :aria-pressed="powerMode==='schedule'" @click="openSchedule"><Timer/>定时关机</button>
+          <button type="button" role="menuitem" :disabled="powerBusy" @click="power('restart')"><RotateCw/>立刻重启</button>
+          <button type="button" role="menuitem" :disabled="powerBusy" :aria-pressed="powerMode==='schedule-shutdown'" @click="openSchedule('shutdown')"><Timer/>定时关机</button>
+          <button type="button" role="menuitem" :disabled="powerBusy" :aria-pressed="powerMode==='schedule-restart'" @click="openSchedule('restart')"><Timer/>定时重启</button>
           <button type="button" role="menuitem" :disabled="powerBusy" @click="power('hibernate')"><Moon/>休眠</button>
-          <div v-if="powerMode==='schedule'" class="start-power-schedule">
-            <label>多少分钟后关机
-              <input v-model.number="shutdownMinutes" type="number" min="1" max="43200" inputmode="numeric" aria-label="定时关机分钟数" @keydown.enter.prevent="schedulePowerOff">
+          <div v-if="powerMode!=='menu'" class="start-power-schedule">
+            <label>多少分钟后{{scheduleIsRestart?'重启':'关机'}}
+              <input v-model.number="shutdownMinutes" type="number" min="1" max="43200" inputmode="numeric" :aria-label="'定时'+(scheduleIsRestart?'重启':'关机')+'分钟数'" @keydown.enter.prevent="schedulePowerOff">
             </label>
             <div class="start-power-presets">
               <button v-for="m in presets" :key="m" type="button" @click="shutdownMinutes=m">{{m<60?m+' 分钟':m/60+' 小时'}}</button>

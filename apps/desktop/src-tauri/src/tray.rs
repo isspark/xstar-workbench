@@ -263,6 +263,16 @@ fn wire_for(entry: &IconEntry) -> String {
         .unwrap_or_else(|| format!("w:{}:{}", entry.hwnd, entry.id))
 }
 
+const EXPLORER_EXE: &str = r"C:\Windows\explorer.exe";
+
+fn shell_action_key(action: ShellTrayAction) -> &'static str {
+    match action {
+        ShellTrayAction::Sound => "sys:sound",
+        ShellTrayAction::Network => "sys:network",
+        ShellTrayAction::Battery => "sys:battery",
+    }
+}
+
 fn app_key_for(entry: &IconEntry) -> String {
     if let Some(id) = entry.synthetic {
         id.to_string()
@@ -270,11 +280,29 @@ fn app_key_for(entry: &IconEntry) -> String {
         format!("name:{}", entry.name.to_lowercase())
     } else if is_explorer_exe(&entry.exe) {
         // Explorer hosts several shell icons (volume, battery, Bluetooth) with
-        // the same executable; keep them independently pinnable.
-        format!("sys:{}", entry.name.to_lowercase())
+        // the same executable. The tooltip of the volume icon changes with the
+        // percentage and mute state, so never use it as the pin identity:
+        // classify the shell control into a stable key instead.
+        if let Some(action) = shell_tray_action(&entry.name, &entry.tip, &entry.exe) {
+            shell_action_key(action).into()
+        } else {
+            format!("sys:{}", entry.name.to_lowercase())
+        }
     } else {
         format!("exe:{}", entry.exe.to_lowercase())
     }
+}
+
+/// Older builds stored Explorer shell pins using the changing tooltip text
+/// (for example `sys:扬声器: 50%`). Map those saved pins onto the stable keys
+/// so a volume pin survives both tooltip updates and the upgrade itself.
+fn normalize_pin_key(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix("sys:") {
+        if let Some(action) = shell_tray_action(rest, "", EXPLORER_EXE) {
+            return shell_action_key(action).into();
+        }
+    }
+    value.to_string()
 }
 
 fn tray_changed() {
@@ -317,25 +345,95 @@ fn network_entry() -> IconEntry {
 }
 
 #[cfg(windows)]
+fn input_conversion_mode(hwnd: HWND) -> Option<u32> {
+    use windows_sys::Win32::UI::{
+        Input::Ime::{ImmGetContext, ImmGetConversionStatus, ImmGetDefaultIMEWnd, ImmReleaseContext},
+        WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_IME_CONTROL},
+    };
+    unsafe {
+        // Chinese/English toggling inside a single keyboard layout (for
+        // example Microsoft Pinyin) changes the IME conversion mode, not the
+        // keyboard layout id. Ask the IME window for its current mode first;
+        // this is the path that updates immediately after Shift/Ctrl+Space.
+        let ime = ImmGetDefaultIMEWnd(hwnd);
+        if !ime.is_null() {
+            let mut result = 0usize;
+            const IMC_GETCONVERSIONMODE: usize = 1;
+            let ok = SendMessageTimeoutW(
+                ime,
+                WM_IME_CONTROL,
+                IMC_GETCONVERSIONMODE,
+                0,
+                SMTO_ABORTIFHUNG,
+                120,
+                &mut result,
+            );
+            if ok != 0 {
+                return Some(result as u32);
+            }
+        }
+        let context = ImmGetContext(hwnd);
+        if !context.is_null() {
+            let mut conversion = 0u32;
+            let mut sentence = 0u32;
+            let ok = ImmGetConversionStatus(context, &mut conversion, &mut sentence);
+            ImmReleaseContext(hwnd, context);
+            if ok != 0 {
+                return Some(conversion);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
 fn active_input_indicator() -> (String, String) {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::GetKeyboardLayout,
-        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+        WindowsAndMessaging::{
+            GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+        },
     };
-    let lang = unsafe {
+    let (target, lang) = unsafe {
         let foreground = GetForegroundWindow();
         let thread = if foreground.is_null() {
             0
         } else {
             GetWindowThreadProcessId(foreground, std::ptr::null_mut())
         };
-        (GetKeyboardLayout(thread) as usize & 0xFFFF) as u16
+        let mut target = foreground;
+        if thread != 0 {
+            let mut info: GUITHREADINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+            if GetGUIThreadInfo(thread, &mut info) != 0 && !info.hwndFocus.is_null() {
+                target = info.hwndFocus;
+            }
+        }
+        (target, (GetKeyboardLayout(thread) as usize & 0xFFFF) as u16)
     };
+    let conversion = if target.is_null() {
+        None
+    } else {
+        input_conversion_mode(target)
+    };
+    let native = conversion.map(|mode| mode & 0x1 != 0);
     let (label, description) = match lang {
-        0x0804 | 0x1004 => ("中", "中文（简体）"),
-        0x0404 | 0x0C04 | 0x1404 => ("繁", "中文（繁體）"),
-        0x0411 => ("あ", "日本語"),
-        0x0412 => ("한", "한국어"),
+        0x0804 | 0x1004 => match native {
+            Some(false) => ("英", "中文（简体）· 英文"),
+            _ => ("中", "中文（简体）"),
+        },
+        0x0404 | 0x0C04 | 0x1404 => match native {
+            Some(false) => ("英", "中文（繁體）· 英文"),
+            _ => ("繁", "中文（繁體）"),
+        },
+        0x0411 => match native {
+            Some(false) => ("A", "日本語 · 英数"),
+            _ => ("あ", "日本語"),
+        },
+        0x0412 => match native {
+            Some(false) => ("A", "한국어 · 영문"),
+            _ => ("한", "한국어"),
+        },
         _ if lang & 0x3FF == 0x09 => ("ENG", "English"),
         _ if lang & 0x3FF == 0x07 => ("DE", "Deutsch"),
         _ if lang & 0x3FF == 0x0C => ("FR", "Français"),
@@ -396,9 +494,32 @@ fn synthetic_entries(entries: &[IconEntry]) -> Vec<IconEntry> {
     out
 }
 
-fn synthetic_signature() -> String {
+fn input_signature() -> String {
     let (label, description) = active_input_indicator();
-    format!("{}|{label}|{description}", network_online())
+    format!("{label}|{description}")
+}
+
+fn synthetic_signature() -> String {
+    format!("{}|{}", network_online(), input_signature())
+}
+
+fn note_input_changed() {
+    static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+    let signature = input_signature();
+    let changed = match LAST.get_or_init(|| Mutex::new(String::new())).lock() {
+        Ok(mut last) => {
+            if *last == signature {
+                false
+            } else {
+                *last = signature;
+                true
+            }
+        }
+        Err(_) => false,
+    };
+    if changed {
+        tray_changed();
+    }
 }
 
 fn note_synthetic_changed() {
@@ -434,7 +555,20 @@ pub fn snapshot() -> R<Vec<TrayIconItem>> {
         Some(app) => {
             let host = app.state::<Host>();
             let guard = host.0.lock().map_err(|_| "状态锁定失败")?;
-            (guard.cfg.tray_pinned.clone(), guard.cfg.tray_order.clone())
+            (
+                guard
+                    .cfg
+                    .tray_pinned
+                    .iter()
+                    .map(|value| normalize_pin_key(value))
+                    .collect::<Vec<_>>(),
+                guard
+                    .cfg
+                    .tray_order
+                    .iter()
+                    .map(|value| normalize_pin_key(value))
+                    .collect::<Vec<_>>(),
+            )
         }
         None => (Vec::new(), Vec::new()),
     };
@@ -1022,6 +1156,8 @@ unsafe extern "system" fn host_proc(
             } else if wparam == 2 {
                 prune_dead();
                 note_synthetic_changed();
+            } else if wparam == 3 {
+                note_input_changed();
             }
             0
         }
@@ -1116,6 +1252,10 @@ fn spawn_host() {
             // 4Hz + 1Hz pair; both are fallbacks for event-driven updates.
             SetTimer(hwnd, 1, 500, None);
             SetTimer(hwnd, 2, 2000, None);
+            // Input-method mode changes inside one layout do not send a shell
+            // notification; poll synthetic state more often so pinned 中/英
+            // indicators follow the foreground application promptly.
+            SetTimer(hwnd, 3, 300, None);
             let taskbar_created = RegisterWindowMessageW(windows_sys::core::w!("TaskbarCreated"));
             if taskbar_created != 0 {
                 SendNotifyMessageW(HWND_BROADCAST, taskbar_created, 0, 0);
@@ -1148,6 +1288,7 @@ fn shutdown() {
         if !hwnd.is_null() {
             KillTimer(hwnd, 1);
             KillTimer(hwnd, 2);
+            KillTimer(hwnd, 3);
             windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
                 hwnd,
                 windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE,
@@ -1446,11 +1587,21 @@ pub fn tray_set_pin(app: AppHandle, host: State<'_, Host>, id: String, pinned: b
     {
         let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
         let mut next = store.cfg.clone();
+        next.tray_pinned = next
+            .tray_pinned
+            .iter()
+            .map(|value| normalize_pin_key(value))
+            .collect();
         next.tray_pinned.retain(|value| value != &key);
         if pinned {
             next.tray_pinned.push(key.clone());
         }
-        next.tray_order.retain(|value| value != &key);
+        next.tray_order = next
+            .tray_order
+            .iter()
+            .map(|value| normalize_pin_key(value))
+            .filter(|value| value != &key)
+            .collect();
         store.commit(next, None)?;
     }
     let snapshot = snapshot()?;
@@ -1487,7 +1638,13 @@ pub fn tray_reorder_pinned(
     {
         let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
         let mut next = store.cfg.clone();
-        next.tray_pinned = reorder_pinned(&next.tray_pinned, &keys);
+        let existing: Vec<String> = next
+            .tray_pinned
+            .iter()
+            .map(|value| normalize_pin_key(value))
+            .collect();
+        let requested: Vec<String> = keys.iter().map(|value| normalize_pin_key(value)).collect();
+        next.tray_pinned = reorder_pinned(&existing, &requested);
         store.commit(next, None)?;
     }
     let _ = app.emit("tray-changed", ());
@@ -1583,11 +1740,21 @@ mod tests {
             ..Default::default()
         };
         let volume = make("扬声器: 静音", r"C:\Windows\explorer.exe");
+        let volume_loud = make("扬声器: 100%", r"C:\Windows\explorer.exe");
+        let english_volume = make("Speakers / Headphones", r"C:\Windows\explorer.exe");
         let battery = make("电池状态", r"C:\Windows\explorer.exe");
         let wechat = make("微信", r"D:\Program\WeChat\Weixin.exe");
-        assert_eq!(app_key_for(&volume), "sys:扬声器: 静音");
+        assert_eq!(app_key_for(&volume), "sys:sound");
+        assert_eq!(app_key_for(&volume), app_key_for(&volume_loud));
+        assert_eq!(app_key_for(&volume), app_key_for(&english_volume));
         assert_ne!(app_key_for(&volume), app_key_for(&battery));
         assert_eq!(app_key_for(&wechat), r"exe:d:\program\wechat\weixin.exe");
+        // Pins saved by older builds used the changing tooltip as identity.
+        assert_eq!(normalize_pin_key("sys:扬声器: 50%"), "sys:sound");
+        assert_eq!(normalize_pin_key("sys:speakers: muted"), "sys:sound");
+        assert_eq!(normalize_pin_key("sys:network"), "sys:network");
+        assert_eq!(normalize_pin_key("sys:输入法"), "sys:输入法");
+        assert_eq!(normalize_pin_key("exe:c:\\app\\a.exe"), "exe:c:\\app\\a.exe");
     }
 
     #[test]

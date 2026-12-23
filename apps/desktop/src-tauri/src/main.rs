@@ -19,6 +19,7 @@ mod native_taskbar;
  mod pomodoro;
 mod fnmusic;
 mod power;
+mod wallpapers;
 // Keep WebView2 renderers/audio alive while hidden, occluded or unfocused.
 // Wry replaces its defaults when custom arguments are supplied, so the default
 // disabled features are kept alongside the occlusion/backgrounding switches.
@@ -535,7 +536,7 @@ fn set_dock_always_on_top(app:tauri::AppHandle,host:State<'_,Host>,enabled:bool)
     if window.is_visible().unwrap_or(false){bar::apply_topmost(&window,enabled)?;}
   }
   if let Some(window)=app.get_webview_window("desktop-dock"){
-    if window.is_visible().unwrap_or(false){bar::apply_dock_topmost(&window,enabled,window.is_focused().unwrap_or(false))?;}
+    if window.is_visible().unwrap_or(false){bar::apply_dock_topmost(&window,enabled)?;}
   }
   show_desktop::refresh(&app);
   Ok(())
@@ -571,8 +572,8 @@ fn run_shutdown(args:&[&str])->R<()>{
 }
 fn clear_shutdown_record(host:&State<'_,Host>)->R<()>{
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
-  if s.cfg.shutdown_at.is_none(){return Ok(())}
-  let mut n=s.cfg.clone();n.shutdown_at=None;s.commit(n,None)
+  if s.cfg.shutdown_at.is_none()&&s.cfg.shutdown_action.is_none(){return Ok(())}
+  let mut n=s.cfg.clone();n.shutdown_at=None;n.shutdown_action=None;s.commit(n,None)
 }
 #[tauri::command]
 fn power_action(host:State<'_,Host>,action:String)->R<()>{
@@ -582,36 +583,49 @@ fn power_action(host:State<'_,Host>,action:String)->R<()>{
       run_shutdown(&["/s","/t","0","/f"])?;
       clear_shutdown_record(&host)?;
     }
+    "restart"=>{
+      let _=run_shutdown(&["/a"]);
+      run_shutdown(&["/r","/t","0","/f"])?;
+      clear_shutdown_record(&host)?;
+    }
     "hibernate"=>{run_shutdown(&["/h"])?;}
     _=>return Err("未知电源操作".into()),
   }
   Ok(())
 }
-#[tauri::command]
-fn schedule_shutdown(host:State<'_,Host>,seconds:u64)->R<()>{
-  if !(60..=30*24*60*60).contains(&seconds){return Err("定时关机需在 1 分钟到 30 天之间".into())}
+fn schedule_power(host:&State<'_,Host>,seconds:u64,action:&str)->R<()>{
+  let label=if action=="restart"{"定时重启"}else{"定时关机"};
+  if !(60..=30*24*60*60).contains(&seconds){return Err(format!("{label}需在 1 分钟到 30 天之间"))}
   let timeout=seconds.to_string();
+  let flag=if action=="restart"{"/r"}else{"/s"};
   let _=run_shutdown(&["/a"]);
-  run_shutdown(&["/s","/t",&timeout,"/f"])?;
+  run_shutdown(&[flag,"/t",&timeout,"/f"])?;
   let deadline=unix_seconds().saturating_add(seconds);
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
-  let mut n=s.cfg.clone();n.shutdown_at=Some(deadline);s.commit(n,None)
+  let mut n=s.cfg.clone();n.shutdown_at=Some(deadline);n.shutdown_action=Some(action.into());s.commit(n,None)
 }
+#[tauri::command]
+fn schedule_shutdown(host:State<'_,Host>,seconds:u64)->R<()>{schedule_power(&host,seconds,"shutdown")}
+#[tauri::command]
+fn schedule_restart(host:State<'_,Host>,seconds:u64)->R<()>{schedule_power(&host,seconds,"restart")}
 #[tauri::command]
 fn cancel_shutdown(host:State<'_,Host>)->R<()>{
   let _=run_shutdown(&["/a"]);
   clear_shutdown_record(&host)
 }
+#[derive(Serialize)]
+struct PowerStatus{remaining:u64,action:String}
 #[tauri::command]
-fn shutdown_status(host:State<'_,Host>)->R<Option<u64>>{
+fn shutdown_status(host:State<'_,Host>)->R<Option<PowerStatus>>{
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
   let Some(deadline)=s.cfg.shutdown_at else{return Ok(None)};
   let now=unix_seconds();
   if deadline<=now{
-    let mut n=s.cfg.clone();n.shutdown_at=None;let _=s.commit(n,None);
+    let mut n=s.cfg.clone();n.shutdown_at=None;n.shutdown_action=None;let _=s.commit(n,None);
     return Ok(None)
   }
-  Ok(Some(deadline-now))
+  let action=s.cfg.shutdown_action.as_deref().filter(|v|*v=="restart").unwrap_or("shutdown").to_string();
+  Ok(Some(PowerStatus{remaining:deadline-now,action}))
 }
 
 #[tauri::command]
@@ -631,7 +645,7 @@ fn move_desktop_dock(app:tauri::AppHandle,x:i32,y:i32)->R<bool>{bar::move_deskto
 fn main(){
  #[cfg(windows)]
  if native_taskbar::run_guard(){return;}
- tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app,_,_|{let _=desktop::restore(app,false);})).plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent,None)).setup(|app|{
+ tauri::Builder::default().register_asynchronous_uri_scheme_protocol("wallpaper",wallpapers::protocol).plugin(tauri_plugin_single_instance::init(|app,_,_|{let _=desktop::restore(app,false);})).plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent,None)).setup(|app|{
  let dir=home(app.handle())?;
  native_taskbar::recover(&dir);
  std::fs::create_dir_all(&dir).map_err(|_|"无法创建应用目录")?;let safe=std::env::args().any(|v|v=="--safe-mode");let mut st=Store::open(&dir.join("xstar.sqlite3"),safe)?;st.init_desktop()?;let is_safe=st.safe;
@@ -652,7 +666,7 @@ fn main(){
    toast::prepare(app.handle());
    if let Err(e)=notification_dock::prepare(app.handle()){eprintln!("notification dock: {e}");}
   }
-      desktop::setup(app.handle(),is_safe)?;bar::prepare_desktop_dock(app.handle())?;show_desktop::start(app.handle().clone());desktop::restore(app.handle(),false)?;
+      desktop::setup(app.handle(),is_safe)?;bar::prepare_desktop_dock(app.handle())?;show_desktop::start(app.handle().clone());bar::start_dock_guard(app.handle().clone());desktop::restore(app.handle(),false)?;
   native_taskbar::start(app.handle().clone());
  power::disable_process_tree_power_throttling();
  std::thread::spawn(move || loop {
@@ -690,11 +704,12 @@ fn main(){
     .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
-     power_action,schedule_shutdown,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,
+     power_action,schedule_shutdown,schedule_restart,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,
   tray::tray_snapshot,tray::tray_click,tray::tray_set_pin,tray::tray_reorder_pinned,
   notify::notification_snapshot,notify::notification_hide,notify::notification_click,notify::notification_dismiss,notify::notification_clear,notify::notification_set_dnd,notify::notification_set_toast,notify::toast_status,notify::toast_request_access,notify::notification_dock_state,
-  notification_dock::notification_dock_resize,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,
+  notification_dock::notification_dock_resize,notification_dock::notification_dock_area,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
   notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout,
-  fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url
+  fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url,
+  wallpapers::wallpaper_library,wallpapers::wallpaper_add_files,wallpapers::wallpaper_add_folder,wallpapers::wallpaper_remove_single,wallpapers::wallpaper_remove_folder
  ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{EXITING.store(true,std::sync::atomic::Ordering::Relaxed);native_taskbar::shutdown();toast::shutdown();tray::stop();show_desktop::shutdown();attention::shutdown();bar::shutdown_hotkeys();}})}

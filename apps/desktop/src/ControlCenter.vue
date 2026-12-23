@@ -1,20 +1,25 @@
 <script setup lang="ts">
-import {computed,ref} from 'vue'
-import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,Hexagon,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
+import {computed,onMounted,ref,watch} from 'vue'
+import {invoke} from '@tauri-apps/api/core'
+import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,FolderOpen,FolderPlus,Hexagon,Image as ImageIcon,ImagePlus,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
 import type {DesktopMode} from './resident'
 import TrayPanel from './TrayPanel.vue'
 
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
+type WallpaperItem={id:string;name:string;src:string;path:string;missing:boolean}
+type WallpaperFolder={id:string;name:string;path:string;missing:boolean;items:WallpaperItem[]}
+type WallpaperLibrary={singles:WallpaperItem[];folders:WallpaperFolder[]}
 const props=defineProps<{
   page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
-  keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean
+  keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean;initialTab?:string
 }>()
 const emit=defineEmits<{
   plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[];winDAppDesktop:[];hideNativeTaskbar:[]
    system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group',index?:string];exitSafe:[]
 }>()
-const categories={desktop:['桌面与外观',Monitor],dock:['Dock 与任务栏',PanelBottom],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
-const tab=ref<keyof typeof categories>(props.safe?'system':'desktop')
+const categories={desktop:['桌面与外观',Monitor],wallpapers:['壁纸管理',ImageIcon],dock:['Dock 与任务栏',PanelBottom],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
+const initialTab=props.safe?'system':(props.initialTab&&props.initialTab in categories?props.initialTab as keyof typeof categories:'desktop')
+const tab=ref<keyof typeof categories>(initialTab)
 const modes={desktop:['完整桌面','显示壁纸、组件和 Windows 桌面文件。'],wallpaper:['壁纸和组件','只显示壁纸和组件，保留分组中的文件。'],widgets:['透明组件','使用 Windows 桌面，空白区域可点击穿透。']}
 const keyHelp={'Ctrl+Alt+Space':'全局搜索','Ctrl+Alt+X':'开始','Ctrl+Alt+S':'设置','Ctrl+Alt+R':'恢复系统任务栏'}
 const art:Record<string,[typeof Monitor,string]>={dock:[PanelBottom,'#87bcff'],apps:[Layers,'#b49aff'],clock:[Clock3,'#ffba82'],monitor:[Activity,'#5cd9bb'],ai:[Sparkles,'#ef9be6'],todo:[ListTodo,'#7dd3fc'],pomodoro:[Timer,'#ff9b86'],fnmusic:[Music2,'#78dce6'],opencode:[SquareTerminal,'#9bb6ff'],codex:[Hexagon,'#81d9ee']}
@@ -62,6 +67,60 @@ function prefResizeKey(e:KeyboardEvent){
   else if(e.key==='Home'){prefWidth.value=PREF_MIN;savePrefWidth();e.preventDefault()}
   else if(e.key==='End'){prefWidth.value=PREF_MAX;savePrefWidth();e.preventDefault()}
 }
+const wallpapers=ref<WallpaperLibrary>({singles:[],folders:[]})
+function thumbSrc(src:string,width=320){return /^https?:/i.test(src)?`${src}${src.includes('?')?'&':'?'}thumb=1&w=${width}`:src}
+const wallpaperLoading=ref(false),wallpaperBusy=ref(''),wallpaperError=ref(''),wallpaperNotice=ref('')
+let wallpaperNoticeTimer=0
+const wallpaperEmpty=computed(()=>!wallpapers.value.singles.length&&!wallpapers.value.folders.length)
+const wallpaperImageCount=computed(()=>wallpapers.value.singles.length+wallpapers.value.folders.reduce((total,folder)=>total+folder.items.length,0))
+function notifyWallpaper(text:string){
+  wallpaperNotice.value=text
+  window.clearTimeout(wallpaperNoticeTimer)
+  wallpaperNoticeTimer=window.setTimeout(()=>{if(wallpaperNotice.value===text)wallpaperNotice.value=''},2600)
+}
+async function loadWallpapers(){
+  if(wallpaperLoading.value)return
+  wallpaperLoading.value=true;wallpaperError.value=''
+  try{wallpapers.value=await invoke<WallpaperLibrary>('wallpaper_library')}
+  catch(e){wallpaperError.value=String(e)}
+  finally{wallpaperLoading.value=false}
+}
+async function wallpaperAction(kind:'files'|'folder'|'refresh'){
+  if(wallpaperBusy.value)return
+  wallpaperBusy.value=kind;wallpaperError.value=''
+  try{
+    const before=wallpapers.value.singles.length+wallpapers.value.folders.length
+    const view=kind==='files'?await invoke<WallpaperLibrary>('wallpaper_add_files')
+      :kind==='folder'?await invoke<WallpaperLibrary>('wallpaper_add_folder')
+      :await invoke<WallpaperLibrary>('wallpaper_library')
+    wallpapers.value=view
+    const after=view.singles.length+view.folders.length
+    if(kind==='refresh')notifyWallpaper('壁纸库已刷新')
+    else if(after===before)notifyWallpaper(kind==='files'?'没有新的壁纸可添加（可能已存在或已取消）':'没有新的文件夹可添加（可能已存在或已取消）')
+    else notifyWallpaper(kind==='files'?'已添加壁纸':'已添加文件夹，并读取其中的壁纸')
+  }catch(e){wallpaperError.value=String(e)}
+  finally{wallpaperBusy.value=''}
+}
+async function removeWallpaperItem(item:WallpaperItem){
+  if(wallpaperBusy.value)return
+  wallpaperBusy.value='remove';wallpaperError.value=''
+  try{
+    wallpapers.value=await invoke<WallpaperLibrary>('wallpaper_remove_single',{id:item.id})
+    notifyWallpaper('已从壁纸库移除壁纸')
+  }catch(e){wallpaperError.value=String(e)}
+  finally{wallpaperBusy.value=''}
+}
+async function removeWallpaperFolder(folder:WallpaperFolder){
+  if(wallpaperBusy.value)return
+  wallpaperBusy.value='remove';wallpaperError.value=''
+  try{
+    wallpapers.value=await invoke<WallpaperLibrary>('wallpaper_remove_folder',{id:folder.id})
+    notifyWallpaper('已从壁纸库移除文件夹')
+  }catch(e){wallpaperError.value=String(e)}
+  finally{wallpaperBusy.value=''}
+}
+watch(tab,value=>{if(value==='wallpapers')void loadWallpapers()})
+onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
 </script>
 
 <template>
@@ -110,8 +169,67 @@ function prefResizeKey(e:KeyboardEvent){
         <div class="pref-label">个性化</div>
         <div class="pref-box">
           <button @click="emit('studio',0)"><Palette/>主题工坊<ChevronRight/></button>
+          <button @click="tab='wallpapers'"><ImageIcon/>壁纸管理<ChevronRight/></button>
           <button @click="emit('quiet')"><component :is="quiet?Eye:EyeOff"/>{{quiet?'显示':'隐藏'}}桌面组件<ChevronRight/></button>
         </div>
+      </template>
+      <template v-else-if="tab==='wallpapers'">
+        <div class="wall-manager-head">
+          <div><b>壁纸库</b><span>在这里添加单张壁纸或文件夹，外观设置中可直接选择单张壁纸或整个文件夹作为壁纸来源。</span></div>
+          <div class="wall-manager-actions">
+            <button class="wall-add primary" :disabled="!!wallpaperBusy" @click="wallpaperAction('files')"><ImagePlus/>{{wallpaperBusy==='files'?'选择中…':'添加壁纸'}}</button>
+            <button class="wall-add" :disabled="!!wallpaperBusy" @click="wallpaperAction('folder')"><FolderPlus/>{{wallpaperBusy==='folder'?'选择中…':'添加文件夹'}}</button>
+            <button class="wall-icon-btn" :disabled="!!wallpaperBusy" aria-label="刷新壁纸库" title="刷新壁纸库" @click="wallpaperAction('refresh')"><RefreshCw :class="{spinning:wallpaperBusy==='refresh'}"/></button>
+          </div>
+        </div>
+        <p v-if="wallpaperError" class="wall-error" role="alert">{{wallpaperError}}</p>
+        <p v-if="wallpaperNotice" class="wall-notice" role="status">{{wallpaperNotice}}</p>
+        <div v-if="wallpaperEmpty&&wallpaperLoading" class="wall-empty">正在读取壁纸库…</div>
+        <div v-else-if="wallpaperEmpty" class="wall-empty">
+          <span class="wall-empty-icon"><ImageIcon/></span>
+          <b>还没有壁纸</b>
+          <span>添加几张壁纸或一个文件夹。文件夹会按组展示其中的所有图片，并可在外观设置中作为自动轮播来源。</span>
+          <div>
+            <button class="wall-add primary" :disabled="!!wallpaperBusy" @click="wallpaperAction('files')"><ImagePlus/>添加壁纸</button>
+            <button class="wall-add" :disabled="!!wallpaperBusy" @click="wallpaperAction('folder')"><FolderPlus/>添加文件夹</button>
+          </div>
+        </div>
+        <template v-else>
+          <div class="wall-summary"><span><b>{{wallpapers.folders.length}}</b> 个文件夹</span><span><b>{{wallpapers.singles.length}}</b> 张单独壁纸</span><span><b>{{wallpaperImageCount}}</b> 张图片</span></div>
+          <template v-if="wallpapers.folders.length">
+            <div class="pref-label">文件夹 <small>{{wallpapers.folders.length}} 个</small></div>
+            <div class="wall-folders">
+              <section v-for="folder in wallpapers.folders" :key="folder.id" class="wall-folder">
+                <header>
+                  <span class="wall-folder-icon"><FolderOpen/></span>
+                  <div><b>{{folder.name}}</b><small :title="folder.path">{{folder.path}} · {{folder.items.length}} 张</small></div>
+                  <button class="wall-remove" :disabled="!!wallpaperBusy" :aria-label="'移除文件夹 '+folder.name" title="移除文件夹" @click="removeWallpaperFolder(folder)"><Trash2/></button>
+                </header>
+                <p v-if="folder.missing" class="wall-folder-note">文件夹不存在或无法读取</p>
+                <p v-else-if="!folder.items.length" class="wall-folder-note">文件夹内没有支持的图片格式（JPG / PNG / WebP / GIF / BMP）</p>
+                <div v-else class="wall-thumbs">
+                  <figure v-for="item in folder.items" :key="item.id" :title="item.name">
+                    <img :src="thumbSrc(item.src)" :alt="item.name" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
+                    <figcaption>{{item.name}}</figcaption>
+                  </figure>
+                </div>
+              </section>
+            </div>
+          </template>
+          <template v-if="wallpapers.singles.length">
+            <div class="pref-label">单独壁纸 <small>{{wallpapers.singles.length}} 张</small></div>
+            <div class="wall-singles">
+              <figure v-for="item in wallpapers.singles" :key="item.id" class="wall-card" :title="item.path">
+                <div class="wall-card-img">
+                  <img v-if="!item.missing" :src="thumbSrc(item.src)" :alt="item.name" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
+                  <ImageIcon v-else/>
+                  <span v-if="item.missing" class="wall-missing">文件已丢失</span>
+                </div>
+                <figcaption><span>{{item.name}}</span><button class="wall-remove" :disabled="!!wallpaperBusy" aria-label="移除壁纸" title="移除壁纸" @click="removeWallpaperItem(item)"><Trash2/></button></figcaption>
+              </figure>
+            </div>
+          </template>
+        </template>
       </template>
       <template v-else-if="tab==='dock'">
         <div class="pref-box">
@@ -217,6 +335,53 @@ function prefResizeKey(e:KeyboardEvent){
 .catalog-bottom{border-top:1px solid var(--org-line);padding:8px 22px;color:var(--org-muted);font-size:13px}
 .safe-notice{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 15px;margin-bottom:16px;border:1px solid color-mix(in srgb,#f4c56a 42%,var(--org-line));border-radius:15px;background:color-mix(in srgb,#f4c56a 10%,transparent)}.safe-notice>div{display:grid;gap:4px;min-width:0}.safe-notice b{color:#ffd98a;font-size:14px}.safe-notice span{color:var(--org-muted);font-size:12px}.safe-notice button{flex:none;background:color-mix(in srgb,#f4c56a 16%,transparent);color:#ffd98a;border:1px solid color-mix(in srgb,#f4c56a 34%,transparent)}
 .catalog-bottom button{margin-left:auto}.no-results{display:grid;justify-items:center;gap:16px;margin-top:12vh;color:var(--org-muted)}
+.wall-manager-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:14px}
+.wall-manager-head>div:first-child{display:grid;gap:5px;min-width:0}
+.wall-manager-head b{font-size:15px}
+.wall-manager-head span{color:var(--org-muted);font-size:12.5px;line-height:1.55}
+.wall-manager-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;flex-wrap:wrap}
+.center .wall-add{display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:9px 13px;border:1px solid var(--org-line);border-radius:12px;background:var(--surface);color:inherit;font-size:13px;white-space:nowrap}
+.center .wall-add.primary{border-color:color-mix(in srgb,var(--org-accent) 42%,transparent);background:linear-gradient(135deg,color-mix(in srgb,var(--org-accent) 24%,transparent),color-mix(in srgb,var(--org-accent) 10%,transparent));color:var(--org-accent);font-weight:600}
+.center .wall-add:disabled{opacity:.55;cursor:default}
+.center .wall-icon-btn{display:grid;place-items:center;width:40px;height:40px;padding:0;border:1px solid var(--org-line);border-radius:12px;background:var(--surface);color:var(--org-muted)}
+.center .wall-icon-btn:hover:not(:disabled){border-color:color-mix(in srgb,var(--org-accent) 38%,transparent);color:var(--org-accent)}
+.wall-icon-btn .spinning{animation:wall-spin .8s linear infinite}
+@keyframes wall-spin{to{transform:rotate(360deg)}}
+.center .wall-error,.center .wall-notice{margin:0 0 12px;padding:10px 12px;border-radius:11px;font-size:12.5px}
+.center .wall-error{border:1px solid color-mix(in srgb,#f48a9a 40%,transparent);background:color-mix(in srgb,#f48a9a 10%,transparent);color:#ffb3bf}
+.center .wall-notice{border:1px solid color-mix(in srgb,var(--org-accent) 30%,transparent);background:color-mix(in srgb,var(--org-accent) 8%,transparent);color:var(--org-accent)}
+.wall-empty{display:grid;justify-items:center;gap:8px;padding:44px 20px;border:1px dashed var(--org-line);border-radius:18px;background:var(--surface);text-align:center;color:var(--org-muted)}
+.wall-empty b{color:inherit;font-size:15px}
+.wall-empty>span:not(.wall-empty-icon){max-width:430px;font-size:12.5px;line-height:1.6}
+.wall-empty-icon{display:grid;place-items:center;width:48px;height:48px;border-radius:15px;background:var(--org-tint);color:var(--org-accent)}
+.wall-empty-icon svg{width:22px;height:22px}
+.wall-empty>div{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;justify-content:center}
+.wall-summary{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 4px}
+.wall-summary span{padding:5px 10px;border:1px solid var(--org-line);border-radius:999px;background:var(--surface);color:var(--org-muted);font-size:12px}
+.wall-summary b{color:var(--org-accent)}
+.pref-label small{margin-left:6px;font-weight:400;color:var(--org-muted)}
+.wall-folders{display:grid;gap:12px}
+.wall-folder{border:1px solid var(--org-line);border-radius:16px;background:var(--surface);overflow:hidden}
+.wall-folder>header{display:flex;align-items:center;gap:10px;padding:11px 13px;border-bottom:1px solid var(--org-line)}
+.wall-folder-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--org-tint);color:var(--org-accent)}
+.wall-folder>header>div{display:grid;gap:2px;min-width:0;flex:1}
+.wall-folder>header b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}
+.wall-folder>header small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--org-muted);font-size:11px}
+.center .wall-remove{display:grid;place-items:center;flex:none;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--org-muted)}
+.center .wall-remove:hover:not(:disabled){border-color:color-mix(in srgb,#ef536f 32%,transparent);background:color-mix(in srgb,#ef536f 14%,transparent);color:#ff879b}
+.center .wall-folder-note{margin:0;padding:14px;color:var(--org-muted);font-size:12.5px}
+.wall-thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px;padding:10px;max-height:310px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--org-line) transparent}
+.wall-thumbs figure{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0;content-visibility:auto;contain-intrinsic-size:104px 86px}
+.wall-thumbs img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border:1px solid var(--org-line);border-radius:9px;background:#10111a}
+.wall-thumbs figcaption{overflow:hidden;color:var(--org-muted);font-size:10.5px;text-overflow:ellipsis;white-space:nowrap}
+.wall-singles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.wall-card{display:flex;flex-direction:column;min-width:0;margin:0;border:1px solid var(--org-line);border-radius:14px;background:var(--surface);overflow:hidden;content-visibility:auto;contain-intrinsic-size:170px 140px}
+.wall-card-img{position:relative;display:grid;place-items:center;aspect-ratio:16/10;background:#10111a;color:var(--org-muted)}
+.wall-card-img img{display:block;width:100%;height:100%;object-fit:cover}
+.wall-missing{position:absolute;left:8px;bottom:8px;padding:2px 6px;border-radius:6px;background:#1b1020dd;color:#ffb3bf;font-size:10px}
+.wall-card figcaption{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 10px}
+.wall-card figcaption>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+@media(max-width:690px){.wall-manager-head{flex-direction:column}.wall-manager-actions{justify-content:flex-start;width:100%}.wall-thumbs{grid-template-columns:repeat(auto-fill,minmax(86px,1fr))}}
 @media(max-width:690px){.preferences{display:flex;flex-direction:column}.pref-resizer{display:none}.pref-sidebar{flex-direction:row;flex:none;padding:7px;border:0;scrollbar-width:thin}.pref-sidebar button{font-size:13px;padding:9px 11px;gap:6px}.pref-sidebar button[aria-pressed=true]::before{display:none}.catalog-tools{padding:12px}.catalog-scroll{padding-inline:12px}.catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.catalog article{padding:12px}.pref-scroll{padding-block:16px}}
 @media(max-width:580px){.pref-sidebar button{flex:1;justify-content:center;padding:9px 6px}.pref-sidebar button svg{display:none}.pref-sidebar button:last-child{margin-top:0}.pref-sidebar{gap:2px}}
 @media(prefers-reduced-motion:reduce){.native-panel *{transition:none!important;animation:none!important}}

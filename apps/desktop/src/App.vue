@@ -132,6 +132,7 @@ const nestedPage=computed(()=>['metrics','ai','windows'].includes(page.value))
 const cards=ref<Card[]>([]),pins=ref<string[]>([]),group=ref('')
 watch(cards,()=>{if(active('apps'))void loadIcons(cards.value.flatMap(c=>c.apps))})
 const modal=ref<HTMLDialogElement>(), page=ref<Page>('launcher'), error=ref(''), busy=ref(false)
+const settingsTab=ref('desktop')
 type PageEntry={page:Page;index:string}
 const pageHistory=ref<PageEntry[]>([])
 const panelOpen=ref(false),barEnabled=ref(false),shortcuts=ref<string[]>([])
@@ -413,6 +414,14 @@ function finishStudio(applied:boolean,keepOpen=false){
   if(close){modal.value?.close();return}
   void showPage(next.page,next.index)
 }
+function openWallpaperManager(){
+  if(!isPanel){requestPage('settings','');return}
+  if(!available()&&!editing.value)return
+  settingsTab.value='wallpapers'
+  if(editing.value){studioClose=false;studioNext={page:'settings',index:''};leave(false);return}
+  void showPage('settings','')
+}
+;(window as any).xstarOpenWallpaperManager=openWallpaperManager
 async function showStudio(tab:number){
   if(!isPanel||editing.value)return
   const dlg=modal.value!
@@ -442,6 +451,7 @@ function closeShell(){
 async function switchTab(target:MainTab){
   if(!isPanel){requestPage(target,'');return}
   const index=target==='group'?(group.value||cards.value[0]?.id||'dock'):''
+  if(target==='settings')settingsTab.value='desktop'
   if(target==='studio'){await showStudio(0);return}
   if(editing.value){studioNext={page:target,index};leave(false);return}
   if(!available())return
@@ -565,7 +575,7 @@ onMounted(async()=>{
     if(active('monitor'))sample(await invoke<Metric>('system_metrics',{refresh:false}))
   }catch(e){report(e)}
 })
-onUnmounted(()=>{document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
+onUnmounted(()=>{delete (window as any).xstarOpenWallpaperManager;document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
 function toggleLauncher(){
   if(!isPanel){requestPage('launcher','',true);return}
   if(editing.value){
@@ -579,6 +589,7 @@ function toggleLauncher(){
 }
 async function openPage(target:Page,index=''){
   if(!isPanel)return requestPage(target,index)
+  if(target==='settings')settingsTab.value='desktop'
   if(target==='studio'){await showStudio(Number(index)||0);return}
   if(panelOpen.value&&modal.value?.open&&!editing.value&&(page.value!==target||group.value!==index))pageHistory.value.push({page:page.value,index:group.value})
   await showPage(target,index)
@@ -797,7 +808,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
          <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
          <FnMusicPage v-else-if="panelOpen&&page==='fnmusic'&&active('fnmusic')"/>
          <p v-else-if="page==='fnmusic'" class="shell-note">飞牛音乐插件未启用，请前往插件中心启用。</p>
-        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
+        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart" :initial-tab="settingsTab"
             @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @win-d-app-desktop="run(async()=>{const next=!winDAppDesktop;await invoke('set_win_d_xstar_desktop',{enabled:next});winDAppDesktop=next})" @hide-native-taskbar="run(async()=>{const next=!hideNativeTaskbar;await invoke('set_hide_native_taskbar',{enabled:next});hideNativeTaskbar=next;channel.postMessage({nativeTaskbar:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>
         <p v-if="error" class="shell-error" role="alert">{{error}}</p>
