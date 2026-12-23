@@ -5,7 +5,7 @@
 use crate::store::R;
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex, MutexGuard, OnceLock,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -24,6 +24,10 @@ pub struct PanelAnchor {
 
 static ANCHOR: OnceLock<Mutex<Option<PanelAnchor>>> = OnceLock::new();
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Whether the panel is currently open. The page keeps measuring itself while
+/// hidden (for example when a new notification updates its history); layout
+/// requests must never bring a collapsed panel back on screen.
+static OPEN: AtomicBool = AtomicBool::new(false);
 
 fn anchor_state() -> &'static Mutex<Option<PanelAnchor>> {
     ANCHOR.get_or_init(|| Mutex::new(None))
@@ -94,8 +98,12 @@ pub async fn notification_panel_show(app: AppHandle, anchor: PanelAnchor) -> R<b
     };
     let anchor = PanelAnchor { scale, ..anchor };
     *lock_anchor() = Some(anchor);
+    OPEN.store(true, Ordering::SeqCst);
     let existed = app.get_webview_window(LABEL).is_some();
-    ensure_window(&app)?;
+    if let Err(err) = ensure_window(&app) {
+        OPEN.store(false, Ordering::SeqCst);
+        return Err(err);
+    }
     if existed {
         if let Some(window) = app.get_webview_window(LABEL) {
             let _ = window.emit("notification-panel-anchor", anchor);
@@ -114,6 +122,7 @@ pub fn notification_panel_anchor() -> R<serde_json::Value> {
 }
 
 pub fn hide(app: &AppHandle) {
+    OPEN.store(false, Ordering::SeqCst);
     SEQUENCE.fetch_add(1, Ordering::AcqRel);
     if let Some(window) = app.get_webview_window(LABEL) {
         #[cfg(windows)]
@@ -148,6 +157,9 @@ pub fn notification_panel_layout(
     scale: Option<f64>,
     pad: Option<f64>,
 ) -> R<bool> {
+    if !OPEN.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
     let window = app
         .get_webview_window(LABEL)
         .ok_or("通知面板窗口不存在")?;
@@ -173,11 +185,7 @@ pub fn notification_panel_layout(
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten());
     let (x, y) = if let Some(monitor) = monitor {
-        let area = monitor.work_area();
-        let area_x = area.position.x;
-        let area_y = area.position.y;
-        let area_w = area.size.width as i32;
-        let area_h = area.size.height as i32;
+        let (area_x, area_y, area_w, area_h) = crate::native_taskbar::monitor_area(&monitor);
         let gap = (10.0 * scale).round() as i32;
         let space_above = anchor.y - area_y;
         let space_below = area_y + area_h - (anchor.y + anchor.height);
@@ -237,6 +245,12 @@ pub fn notification_panel_layout(
         );
         if ok == 0 {
             return Err("无法定位通知面板".into());
+        }
+        // `hide` may have raced with this layout pass; never leave a collapsed
+        // panel visible.
+        if !OPEN.load(Ordering::SeqCst) {
+            ShowWindow(hwnd_handle.0 as _, SW_HIDE);
+            return Ok(false);
         }
         let owner_raw = app
             .get_webview_window(crate::notification_dock::LABEL)

@@ -62,6 +62,13 @@ pub struct Config{
   pub enabled:BTreeMap<String,bool>,pub hidden:Vec<String>,pub locked:bool,pub positions:BTreeMap<String,(String,f64,f64)>,pub interval:u64,
   pub apps:Vec<String>,pub pins:Vec<String>,pub groups:BTreeMap<String,String>,pub projects:Vec<String>,pub tools:BTreeMap<String,String>,pub recent:Vec<(String,String)>,pub theme:Value,
   #[serde(default)] pub dock_always_on_top:bool,
+  /// Win+D keeps the XStar desktop and Dock in place instead of revealing the
+  /// Windows shell desktop. Defaults on; users can opt into the classic
+  /// Windows desktop behaviour from Settings.
+  #[serde(default="default_true")] pub win_d_xstar_desktop:bool,
+  /// Hide Explorer's native taskbar (including the system tray) while XStar is
+  /// acting as the desktop. Restored automatically when XStar hides/exits.
+  #[serde(default="default_true")] pub hide_native_taskbar:bool,
   #[serde(default="default_true")] pub tray_dock_enabled:bool,
   #[serde(default)] pub notification_dnd:bool,
   #[serde(default="default_true")] pub toast_capture_enabled:bool,

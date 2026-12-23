@@ -9,6 +9,12 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 pub const LABEL: &str = "notification-dock";
 
 pub fn prepare(app: &AppHandle) -> R<()> {
+    if crate::show_desktop::is_user_hidden() {
+        if let Some(existing) = app.get_webview_window(LABEL) {
+            let _ = existing.hide();
+        }
+        return Ok(());
+    }
     if let Some(existing) = app.get_webview_window(LABEL) {
         let _ = existing.show();
         let _ = existing.set_always_on_top(true);
@@ -204,7 +210,7 @@ fn resize_with(
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten());
     let (x, y) = if let Some(monitor) = monitor {
-        let area = monitor.work_area();
+        let (area_x, area_y, area_w, area_h) = crate::native_taskbar::monitor_area(&monitor);
         let anchor = if let Some(anchor) = preview.and_then(|(edge, offset, inset, x, y)| {
             anchor_override(Some(edge), Some(offset), Some(inset), x, y, scale)
         }) {
@@ -220,10 +226,10 @@ fn resize_with(
         };
         anchor_coordinates(
             anchor,
-            area.position.x,
-            area.position.y,
-            area.size.width as i32,
-            area.size.height as i32,
+            area_x,
+            area_y,
+            area_w,
+            area_h,
             physical.width,
             physical.height,
         )
@@ -329,6 +335,32 @@ pub fn notification_dock_set_anchor(
     }
     let _ = app.emit("tray-dock-theme", ());
     Ok(())
+}
+
+/// Hide every notification surface without changing the saved preference.
+/// Used when XStar returns to the Windows desktop or hides to the tray.
+pub fn hide(app: &AppHandle) {
+    crate::notification_panel::hide(app);
+    crate::dock_popup::hide(app);
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.hide();
+    }
+}
+
+/// Reconcile the Notification Dock window with the saved preference and the
+/// hidden-to-tray state. Called when the desktop is restored.
+pub fn sync(app: &AppHandle) {
+    let enabled = app
+        .state::<Host>()
+        .0
+        .lock()
+        .map(|store| !store.safe && store.cfg.tray_dock_enabled)
+        .unwrap_or(false);
+    if enabled && !crate::show_desktop::is_user_hidden() {
+        let _ = prepare(app);
+    } else {
+        hide(app);
+    }
 }
 
 #[tauri::command]

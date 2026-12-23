@@ -59,12 +59,70 @@ pub fn leave_taskbar(app: &AppHandle) {
     let _ = sync_desktop_dock(app);
 }
 
+pub fn restore_windows_taskbar(app: &AppHandle) -> R {
+    {
+        let host = app.state::<Host>();
+        let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
+        let mut next = store.cfg.clone();
+        next.hide_native_taskbar = false;
+        store.commit(next, None)?;
+    }
+    crate::native_taskbar::apply(app);
+    let _ = app.emit("native-taskbar-setting", false);
+    leave_taskbar(app);
+    #[cfg(windows)]
+    win::restore_taskbar()?;
+    Ok(())
+}
+
+pub fn taskbar_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// Whether the independent desktop Dock is currently shown. Native taskbar
+/// hiding is only allowed while one of XStar's own taskbar replacements is
+/// actually visible.
+static DOCK_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn dock_visible() -> bool {
+    DOCK_VISIBLE.load(Ordering::Relaxed)
+}
+
+pub fn set_dock_visible(visible: bool) {
+    DOCK_VISIBLE.store(visible, Ordering::Relaxed);
+}
+
+fn hide_tray_window(app: &AppHandle) {
+    TRAY_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    if let Some(tray) = app.get_webview_window("dock-tray") {
+        #[cfg(windows)] {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            if let Ok(hwnd) = tray.hwnd() {
+                unsafe { ShowWindow(hwnd.0 as _, SW_HIDE); }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = tray.hide();
+        }
+    }
+}
+
 pub fn disable(app: &AppHandle) {
+    crate::show_desktop::note_user_hidden(app);
+    crate::notification_dock::hide(app);
+    hide_tray_window(app);
     disable_taskbar(app);
     if let Some(bar) = app.get_webview_window("desktop-dock") {
         let _ = bar.hide();
+        DOCK_VISIBLE.store(false, Ordering::Relaxed);
         let _ = app.emit("desktop-dock-enabled", false);
     }
+    // Restore Explorer's taskbar after every XStar surface is hidden, so its
+    // notification area is visible on the Windows desktop instead of being
+    // covered by the Notification Dock.
+    crate::native_taskbar::apply(app);
+    crate::native_taskbar::restore(app);
 }
 
 /// Apply the taskbar's z-order using the HWND directly. WebView window
@@ -155,18 +213,47 @@ pub fn start_dock_guard(app: AppHandle) {
     let _ = app;
 }
 
+/// Re-apply geometry after the native taskbar is hidden/shown, since the usable
+/// desktop area changes between the full monitor and Explorer's work area.
+pub fn refit_desktop(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = crate::desktop::fit(&window);
+        }
+    }
+    if let Some(window) = app.get_webview_window("dock") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = fit(&window);
+        }
+    }
+    if let Some(window) = app.get_webview_window("desktop-dock") {
+        if window.is_visible().unwrap_or(false)
+            && !MANUAL_POSITION.load(Ordering::Relaxed)
+            && !crate::show_desktop::is_user_hidden()
+        {
+            if let Ok(size) = window.inner_size() {
+                let _ = resize_desktop_dock(app, size.width, size.height, true, None);
+            }
+        }
+    }
+}
+
 pub fn sync_desktop_dock(app:&AppHandle)->R<bool>{
     MANUAL_POSITION.store(false, Ordering::Relaxed);
-    let (enabled,topmost)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!ENABLED.load(Ordering::Relaxed)&&!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top)};
+    let (enabled,topmost)={let s=app.state::<Host>();let s=s.0.lock().map_err(|_|"状态锁定失败")?;(!ENABLED.load(Ordering::Relaxed)&&!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock")&&!crate::show_desktop::is_user_hidden(),s.cfg.dock_always_on_top)};
     let window=match app.get_webview_window("desktop-dock"){
         Some(w)=>w,
-        None=>return Ok(false),
+        None=>{DOCK_VISIBLE.store(false,Ordering::Relaxed);return Ok(false)}
     };
-    if !enabled{window.hide().map_err(|e|e.to_string())?;let _=app.emit("desktop-dock-enabled",false);return Ok(false)}
+    if !enabled{window.hide().map_err(|e|e.to_string())?;DOCK_VISIBLE.store(false,Ordering::Relaxed);let _=app.emit("desktop-dock-enabled",false);return Ok(false)}
     // The Dock page owns its measured size and saved anchor. Resizing to the
     // 720x96 creation size here made the window grow downward (and clip the
     // dock) whenever the launcher restored the desktop or opened Start.
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
     window.show().map_err(|e|e.to_string())?;
+    DOCK_VISIBLE.store(true,Ordering::Relaxed);
     let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
     window.show().map_err(|e|e.to_string())?;
     let _=app.emit("desktop-dock-enabled",true);
@@ -180,6 +267,7 @@ pub fn prepare_desktop_dock(app:&AppHandle)->R {
         .title("XStar · Dock").decorations(false).shadow(false).transparent(true)
         .resizable(false).skip_taskbar(true).focused(false).inner_size(720.,96.)
         .always_on_top(topmost).visible(true).build().map(|window| {
+            DOCK_VISIBLE.store(true, Ordering::Relaxed);
             if let Ok(hwnd) = window.hwnd() {
                 DOCK_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
             }
@@ -212,8 +300,8 @@ pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool,scale:
         // while the window still has its creation geometry.
         let monitor=window.current_monitor().ok().flatten().or_else(||window.primary_monitor().ok().flatten());
         if let Some(monitor)=monitor {
-            let area=monitor.work_area();
-            dock_coordinates(&theme,area.position.x,area.position.y,area.size.width as i32,area.size.height as i32,scale,new_size.width,new_size.height)
+            let (ax,ay,aw,ah)=crate::native_taskbar::monitor_area(&monitor);
+            dock_coordinates(&theme,ax,ay,aw,ah,scale,new_size.width,new_size.height)
         } else {
             let old_pos=window.outer_position().map_err(|e|e.to_string())?;
             (old_pos.x,old_pos.y)
@@ -232,7 +320,11 @@ pub fn resize_desktop_dock(app:&AppHandle,width:u32,height:u32,place:bool,scale:
     #[cfg(windows)] {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos,SWP_NOACTIVATE,SWP_NOZORDER,SWP_SHOWWINDOW};
         let hwnd=window.hwnd().map_err(|e|e.to_string())?.0;
-        let ok=unsafe{SetWindowPos(hwnd,std::ptr::null_mut(),x,y,new_size.width as i32,new_size.height as i32,SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW)};
+        // Keep a hidden Dock hidden: a late frontend measurement must not
+        // resurrect the Dock after the user chose "hide desktop" or sent it
+        // to the tray.
+        let show=if window.is_visible().unwrap_or(false){SWP_SHOWWINDOW}else{0};
+        let ok=unsafe{SetWindowPos(hwnd,std::ptr::null_mut(),x,y,new_size.width as i32,new_size.height as i32,SWP_NOACTIVATE|SWP_NOZORDER|show)};
         if ok==0{return Err("无法原子调整 Dock 窗口".into())}
     }
     #[cfg(not(windows))] {
@@ -386,15 +478,7 @@ fn open_dock_tray_at(app:AppHandle,_dock:WebviewWindow,x:i32,y:i32,width:i32,hei
 
 #[tauri::command]
 pub async fn hide_dock_tray(app:AppHandle)->R<bool>{
-    TRAY_SEQUENCE.fetch_add(1,Ordering::AcqRel);
-    if let Some(tray)=app.get_webview_window("dock-tray") {
-        #[cfg(windows)] {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow,SW_HIDE};
-            let hwnd=tray.hwnd().map_err(|e|e.to_string())?.0;
-            unsafe{ShowWindow(hwnd,SW_HIDE);}
-        }
-        #[cfg(not(windows))] tray.hide().map_err(|e|e.to_string())?;
-    }
+    hide_tray_window(&app);
     Ok(true)
 }
 
@@ -433,8 +517,8 @@ fn dock_coordinates(theme:&serde_json::Value,area_x:i32,area_y:i32,area_w:i32,ar
 }
 fn position_desktop_dock_size(window:&WebviewWindow,theme:&serde_json::Value,width:u32,height:u32)->R{
     let Some(monitor)=window.primary_monitor().map_err(|e|e.to_string())? else{return Ok(())};
-    let area=monitor.work_area();
-    let (x,y)=dock_coordinates(theme,area.position.x,area.position.y,area.size.width as i32,area.size.height as i32,monitor.scale_factor(),width,height);
+    let (ax,ay,aw,ah)=crate::native_taskbar::monitor_area(&monitor);
+    let (x,y)=dock_coordinates(theme,ax,ay,aw,ah,monitor.scale_factor(),width,height);
     window.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;Ok(())
 }
 
@@ -442,10 +526,12 @@ fn position_desktop_dock_size(window:&WebviewWindow,theme:&serde_json::Value,wid
 pub async fn bar_mode(app: AppHandle, enabled: bool) -> R {
     if !enabled {
         leave_taskbar(&app);
+        crate::native_taskbar::apply(&app);
+        crate::show_desktop::refresh(&app);
         return Ok(());
     }
     crate::tasks::check_dock(&app.state::<Host>())?;
-    if let Some(desktop_dock)=app.get_webview_window("desktop-dock"){let _=desktop_dock.hide();let _=app.emit("desktop-dock-enabled",false);}
+    if let Some(desktop_dock)=app.get_webview_window("desktop-dock"){let _=desktop_dock.hide();DOCK_VISIBLE.store(false,Ordering::Relaxed);let _=app.emit("desktop-dock-enabled",false);}
     let bar = match app.get_webview_window("dock") {
         Some(w) => w,
         None => {
@@ -484,7 +570,10 @@ pub async fn bar_mode(app: AppHandle, enabled: bool) -> R {
     fit(&bar).map_err(|e| e.to_string())?;
     bar.show().map_err(|e| e.to_string())?;
     ENABLED.store(true, Ordering::Relaxed);
-    app.emit("bar-enabled", true).map_err(|e| e.to_string())
+    let result = app.emit("bar-enabled", true);
+    crate::native_taskbar::apply(&app);
+    crate::show_desktop::refresh(&app);
+    result.map_err(|e| e.to_string())
 }
 
 fn fit(bar: &WebviewWindow) -> tauri::Result<()> {
@@ -495,10 +584,12 @@ fn fit(bar: &WebviewWindow) -> tauri::Result<()> {
         let mut y = m.position().y + m.size().height as i32 - height as i32;
         let mut width = m.size().width;
         #[cfg(windows)]
-        if let Some((left, top, right)) = win::task_strip(y, height as i32, scale) {
-            x = left;
-            y = top;
-            width = (right - left) as u32;
+        if !crate::native_taskbar::is_hidden() {
+            if let Some((left, top, right)) = win::task_strip(y, height as i32, scale) {
+                x = left;
+                y = top;
+                width = (right - left) as u32;
+            }
         }
         let pos = tauri::PhysicalPosition::new(x, y);
         let size =
@@ -514,21 +605,19 @@ fn fit(bar: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn maintain(app: &AppHandle) {
+    crate::show_desktop::poll(app);
     if !ENABLED.load(Ordering::Relaxed) {
         if let Some(window)=app.get_webview_window("desktop-dock") {
-            let (enabled,topmost)=app.state::<Host>().0.lock().map(|s|(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock"),s.cfg.dock_always_on_top)).unwrap_or((false,false));
-            let main_visible=app.get_webview_window("main").map(|w|w.is_visible().unwrap_or(false)&&!w.is_minimized().unwrap_or(true)).unwrap_or(false);
+            let (enabled,topmost)=app.state::<Host>().0.lock().map(|s|(!s.safe&&s.cfg.active("dock")&&!s.cfg.hidden.iter().any(|id|id=="dock")&&!crate::show_desktop::is_user_hidden(),s.cfg.dock_always_on_top)).unwrap_or((false,false));
             let was_visible=window.is_visible().unwrap_or(false);
-            if enabled&&main_visible {
-                // Tauri may report its default 800x600 host size until the
-                // WebView is ready. Retry the canonical Dock geometry only
-                // while that default is still present; frontend content can
-                // later request its measured size without being overwritten.
-                let _=window.show(); let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
+            if enabled {
+                if window.is_minimized().unwrap_or(false) { let _=window.unminimize(); }
+                let _=window.show(); DOCK_VISIBLE.store(true,Ordering::Relaxed); let _=apply_dock_topmost(&window,topmost,window.is_focused().unwrap_or(false));
                 if !was_visible { let _=app.emit("desktop-dock-enabled",true); }
             }
             else {
                 let _=window.hide();
+                DOCK_VISIBLE.store(false,Ordering::Relaxed);
                 if was_visible { let _=app.emit("desktop-dock-enabled",false); }
             }
         }
@@ -580,12 +669,7 @@ pub fn bar_action(app: AppHandle, action: String) -> R {
                 app.emit_to("main", "open-panel", action).map_err(|e| e.to_string())
             }
         }
-        "restore" => {
-            #[cfg(windows)]
-            win::restore_taskbar()?;
-            leave_taskbar(&app);
-            Ok(())
-        }
+        "restore" => restore_windows_taskbar(&app),
         #[cfg(windows)]
         "tray-settings" => {
             use windows_sys::{core::w, Win32::UI::Shell::ShellExecuteW};
@@ -1063,6 +1147,7 @@ mod win {
             "quick" => b'A',
             "show-desktop" => b'D',
             "windows-search" => b'S',
+            "input" => b' ',
             _ => return Err("不支持的快捷键".into()),
         } as u16;
         let events = [

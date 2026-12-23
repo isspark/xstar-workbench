@@ -9,18 +9,23 @@ use tauri_plugin_autostart::ManagerExt;
 // Use the monitor's physical work area, including its origin for left/top taskbars.
 pub fn fit(window: &WebviewWindow) -> tauri::Result<()> {
     if let Some(monitor) = window.primary_monitor()? {
-        let area = monitor.work_area();
-        if window.outer_position()? != area.position {
-            window.set_position(area.position)?;
+        let (x, y, width, height) = crate::native_taskbar::monitor_area(&monitor);
+        let position = tauri::PhysicalPosition::new(x, y);
+        let size = tauri::PhysicalSize::new(width as u32, height as u32);
+        if window.outer_position()? != position {
+            window.set_position(position)?;
         }
-        if window.inner_size()? != area.size {
-            window.set_size(area.size)?;
+        if window.inner_size()? != size {
+            window.set_size(size)?;
         }
     }
     Ok(())
 }
 
 pub fn restore(app: &AppHandle, settings: bool) -> tauri::Result<()> {
+    crate::show_desktop::clear_user_hidden();
+    crate::native_taskbar::apply(app);
+    crate::notification_dock::sync(app);
     if let Some(w) = app.get_webview_window("main") {
         if w.is_minimized()? {
             w.unminimize()?;
@@ -81,9 +86,9 @@ pub fn present_panel(window: WebviewWindow, bounds: Option<[i32; 4]>, scale: Opt
             window.unmaximize().map_err(|e| e.to_string())?;
         }
         if let Some(monitor) = window.primary_monitor().map_err(|e|e.to_string())? {
-            let work = monitor.work_area();
+            let (wx, wy, ww, wh) = crate::native_taskbar::monitor_area(&monitor);
             let factor = crate::bar::css_scale(&window, scale);
-            let [x,y,w,h] = fit_bounds(bounds, factor, [work.position.x,work.position.y,work.size.width as i32,work.size.height as i32]);
+            let [x,y,w,h] = fit_bounds(bounds, factor, [wx,wy,ww,wh]);
             window.set_size(tauri::PhysicalSize::new(w as u32,h as u32)).map_err(|e|e.to_string())?;
             window.set_position(tauri::PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
         }
@@ -237,6 +242,9 @@ pub fn desktop_surface(
     window.set_always_on_bottom(!interactive).map_err(|e| e.to_string())?;
     if initial {
         window.show().map_err(|e| e.to_string())?;
+        if window.label() == "main" {
+            crate::native_taskbar::surface_ready(window.app_handle());
+        }
     }
     if interactive {
         activate(&window)?;
@@ -302,7 +310,11 @@ pub fn setup(app: &AppHandle, safe: bool) -> Result<(), Box<dyn std::error::Erro
         })
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
-            "restore-bar" => crate::bar::leave_taskbar(app),
+            "restore-bar" => {
+                if let Err(err) = crate::bar::restore_windows_taskbar(app) {
+                    eprintln!("恢复 Windows 任务栏失败: {err}");
+                }
+            }
             "show" => {
                 let _ = restore(app, false);
             }

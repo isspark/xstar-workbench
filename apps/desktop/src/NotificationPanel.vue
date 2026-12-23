@@ -29,6 +29,7 @@ const native=getCurrentWindow()
 const channel=new BroadcastChannel('xstar-pages')
 const stops:UnlistenFn[]=[]
 let trayTimer=0,layoutFrame=0,lastLayout='',observer:ResizeObserver|undefined
+let panelVisible=true
 let trayHoverShow=0,trayHideTimer=0,popupShown=false,popupSeq=0,popupTrayId=''
 let popupNode:HTMLElement|null=null
 
@@ -238,6 +239,9 @@ async function closePanel(){
 }
 
 function measureLayout(){
+  // Hidden panels keep receiving notifications and resizing their content; a
+  // layout request while collapsed would otherwise re-show the native window.
+  if(!panelVisible)return
   const card=cardEl.value
   if(!card)return
   const rect=card.getBoundingClientRect()
@@ -302,11 +306,14 @@ onMounted(async()=>{
     if(event.payload)toast.value=event.payload
   }))
   stops.push(await listen('notification-panel-anchor',()=>{
+    panelVisible=true
     hoveredTrayId.value='';hideTrayPopup(true)
     lastLayout=''
     scheduleLayout()
   }))
   stops.push(await listen('notification-panel-hidden',()=>{
+    panelVisible=false
+    lastLayout=''
     hoveredTrayId.value='';popupHeld.value=false
     cancelTrayHide();hideTrayPopup(true)
   }))

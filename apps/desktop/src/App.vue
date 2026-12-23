@@ -58,7 +58,7 @@ type Temperature={name:string;kind:string;temperature:number}
 type Gpu={name:string;usage?:number;temperature?:number;memory_used:number;memory_total:number}
 type Metric={cpu:number;memory_used:number;memory_total:number;gpus:Gpu[];temperatures:Temperature[]}
 type ChartSeries={key:string;label:string;title?:string;value?:number;data:number[]}
-type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean}
+type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
 const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',fnmusic:'音乐管理',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,fnmusic:Music2,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
@@ -136,6 +136,8 @@ type PageEntry={page:Page;index:string}
 const pageHistory=ref<PageEntry[]>([])
 const panelOpen=ref(false),barEnabled=ref(false),shortcuts=ref<string[]>([])
 const dockAlwaysOnTop=ref(false)
+const winDAppDesktop=ref(true)
+const hideNativeTaskbar=ref(true)
 const desktopDockWindow=ref(false)
 const editing=ref(false)
 const studioMount=ref<HTMLDivElement>()
@@ -352,13 +354,18 @@ const temperatureChips=computed(()=>coreTemperatures.value.map(row=>({
   key:row.kind,label:row.label,value:row.list.length?row.list.map(t=>`${Math.round(t.temperature)} °C`).join(' / '):'—'
 })))
 const temperatureHint=computed(()=>!temperatures.value.some(t=>t.kind==='cpu')||!temperatures.value.some(t=>t.kind==='memory'))
+async function refreshTemperatures(){
+  if(busy.value)return
+  busy.value=true
+  try{sample(await invoke<Metric>('system_metrics',{refresh:true}))}catch(e){report(e)}finally{busy.value=false}
+}
 async function installTemperatureSensor(){
   if(busy.value)return
   busy.value=true
   try{
     await invoke('install_temperature_sensor')
     toast('温度组件已安装并启动，正在读取传感器')
-    window.setTimeout(()=>{void invoke<Metric>('system_metrics').then(sample).catch(()=>{})},6000)
+    window.setTimeout(()=>{void invoke<Metric>('system_metrics',{refresh:true}).then(sample).catch(()=>{})},6000)
   }catch(e){report(e)}
   finally{busy.value=false}
 }
@@ -370,6 +377,8 @@ async function refresh(){
   else pomodoro.clear()
   pins.value=cfg.pins
   dockAlwaysOnTop.value=cfg.dock_always_on_top
+  winDAppDesktop.value=cfg.win_d_xstar_desktop!==false
+  hideNativeTaskbar.value=cfg.hide_native_taskbar!==false
   if(!isPanel)desktopDockWindow.value=await invoke<boolean>('sync_desktop_dock')
   if(isPanel&&!cfg.safe_mode&&active('dock'))void refreshPortable(cfg.pins).catch(report)
   if(isPanel&&!cfg.safe_mode&&active('dock')&&cfg.pins.length)void refreshPrograms().then(()=>loadIcons(cfg.pins.map(resolvePin))).catch(report)
@@ -464,6 +473,7 @@ async function receive({data}:MessageEvent){
     }
     if(data.refresh){await refresh();if(!isPanel)theme()}
     if(data.dockTop!==undefined)dockAlwaysOnTop.value=!!data.dockTop
+    if(data.nativeTaskbar!==undefined)hideNativeTaskbar.value=!!data.nativeTaskbar
     if(isPanel){
       if(data.state&&!editing.value){
         mode.value=data.state.mode;quiet.value=data.state.quiet;barEnabled.value=data.state.bar
@@ -520,8 +530,9 @@ onMounted(async()=>{
       if(active('dock'))void refreshPrograms().catch(report)
     }))
     listeners.push(await listen<boolean>('bar-enabled',e=>barEnabled.value=e.payload))
+    listeners.push(await listen<boolean>('native-taskbar-setting',e=>hideNativeTaskbar.value=e.payload))
     listeners.push(await listen<boolean>('desktop-dock-enabled',e=>desktopDockWindow.value=e.payload))
-    stop=await listen<Metric>('metrics',e=>sample(e.payload))
+    stop=await listen<Metric>('metrics',e=>{if(active('monitor')||page.value==='metrics')sample(e.payload)})
     if(isPanel){
       // Only the panel owns page requests. Tauri listeners receive every
       // emitted event regardless of target, so also listening in the desktop
@@ -551,7 +562,7 @@ onMounted(async()=>{
     },6000)
     listeners.push(await listen<string>('show-group',e=>{if(available()){selected.value=e.payload;openPage('windows')}}))
     if(!cfg.safe_mode)await toggleKeys(keysEnabled.value).catch(report)
-    sample(await invoke<Metric>('system_metrics'))
+    if(active('monitor'))sample(await invoke<Metric>('system_metrics',{refresh:false}))
   }catch(e){report(e)}
 })
 onUnmounted(()=>{document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
@@ -594,7 +605,7 @@ async function showPage(target:Page,index=''){
     loginStart().catch(report)
     if(!safeMode.value)invoke<string[]>('hotkeys',{enabled:null}).then(keys=>shortcuts.value=keys).catch(report)
   }
-  if(target==='metrics')sample(await invoke<Metric>('system_metrics'))
+  if(target==='metrics')sample(await invoke<Metric>('system_metrics',{refresh:false}))
   if(target==='pomodoro'&&active('pomodoro'))void pomodoro.refresh().catch(()=>{})
 }
 async function backPage(){
@@ -767,7 +778,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
            <ResourceChart :series="metricSeries"/><p>每 2 秒刷新 · {{gpuName}}</p><div class="row">内存 {{memory}}</div>
            <div v-for="(g,i) in gpus" :key="g.name+i" class="row">GPU {{i+1}} {{g.name}} · 使用率 {{g.usage==null?'不可用':`${Math.round(g.usage)}%`}} · {{g.temperature==null?'温度不可用':`${Math.round(g.temperature)} °C`}} · 显存 {{g.memory_total?`${(g.memory_used/1024**3).toFixed(1)} / ${(g.memory_total/1024**3).toFixed(1)} GB`:'不可用'}}</div>
            <div v-for="row in coreTemperatures" :key="row.kind" class="row">{{row.label}}温度 {{row.text}}</div>
-           <template v-if="temperatureHint"><p>CPU、内存温度需要 OpenHardwareMonitor 硬件传感器支持。组件会随登录自动启动，首次安装需管理员授权。</p><button class="new" :disabled="busy" @click="installTemperatureSensor"><Activity/>安装温度组件</button></template>
+           <button class="new" :disabled="busy" @click="refreshTemperatures"><Activity/>刷新温度</button>
+            <template v-if="temperatureHint"><p>CPU、内存温度需要 OpenHardwareMonitor 硬件传感器支持。组件会随登录自动启动，首次安装需管理员授权。</p><button class="new" :disabled="busy" @click="installTemperatureSensor"><Activity/>安装温度组件</button></template>
         </div>
         <div v-else-if="page==='ai'" class="panel-content">
           <p>工作目录</p>
@@ -785,8 +797,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
          <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
          <FnMusicPage v-else-if="panelOpen&&page==='fnmusic'&&active('fnmusic')"/>
          <p v-else-if="page==='fnmusic'" class="shell-note">飞牛音乐插件未启用，请前往插件中心启用。</p>
-        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
-            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
+        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart"
+            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @win-d-app-desktop="run(async()=>{const next=!winDAppDesktop;await invoke('set_win_d_xstar_desktop',{enabled:next});winDAppDesktop=next})" @hide-native-taskbar="run(async()=>{const next=!hideNativeTaskbar;await invoke('set_hide_native_taskbar',{enabled:next});hideNativeTaskbar=next;channel.postMessage({nativeTaskbar:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>
         <p v-if="error" class="shell-error" role="alert">{{error}}</p>
         </div>

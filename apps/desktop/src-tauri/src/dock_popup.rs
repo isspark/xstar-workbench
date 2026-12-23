@@ -132,6 +132,10 @@ pub fn dock_popup_state() -> R<Value> {
     }
 }
 
+pub fn hide(app: &AppHandle) {
+    hide_window(app);
+}
+
 fn hide_window(app: &AppHandle) {
     SEQUENCE.fetch_add(1, Ordering::AcqRel);
     let owner = lock_state().as_ref().and_then(|state| state.owner.clone());
@@ -212,11 +216,7 @@ pub fn dock_popup_layout(
         .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| window.primary_monitor().ok().flatten());
     let (x, y) = if let Some(monitor) = monitor {
-        let area = monitor.work_area();
-        let area_x = area.position.x;
-        let area_y = area.position.y;
-        let area_w = area.size.width as i32;
-        let area_h = area.size.height as i32;
+        let (area_x, area_y, area_w, area_h) = crate::native_taskbar::monitor_area(&monitor);
         let gap = (10.0 * scale).round() as i32;
         let space_above = anchor.y - area_y;
         let space_below = area_y + area_h - (anchor.y + anchor.height);

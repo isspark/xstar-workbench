@@ -72,6 +72,15 @@ const styleVars=computed(()=>{
   // bar hugging its content at every icon size.
   const action=Math.max(22,Math.min(64,Math.round(v.size+10)))
   const width=Math.max(150,Math.min(680,Math.round(iconSpan+58+action*2)))
+  // Toasts need enough room to show the app name, title and body without
+  // getting squeezed into the (potentially very narrow) dock bar. Keep the bar
+  // at its own width and shift it inside the wider shell so it stays pinned to
+  // the same screen edge while a toast is visible.
+  const shell=Math.max(width,visible.value.length?380:width)
+  const t=theme.value
+  const free=typeof t.trayDockX==='number'&&Number.isFinite(t.trayDockX)&&typeof t.trayDockY==='number'&&Number.isFinite(t.trayDockY)
+  const edge=Math.round(clampNumber(t.trayDockEdge,0,0,3))
+  const ratio=free||edge===2?0:edge===3?1:clampNumber(t.trayDockOffset,100,0,100)/100
   return {
     '--accent':v.accent,
     '--tray-size':`${v.size}px`,
@@ -82,7 +91,9 @@ const styleVars=computed(()=>{
     '--tray-border':`${v.border}%`,
     '--tray-shadow':`${v.shadow}%`,
     '--tray-gap':`${v.gap}px`,
-    '--nd-width':`${width}px`,
+    '--nd-width':`${shell}px`,
+    '--nd-bar-width':`${width-24}px`,
+    '--nd-bar-shift':`${(shell-width)*ratio}px`,
   }
 })
 const bgClear=computed(()=>trayValues.value.opacity<=0)
@@ -589,6 +600,7 @@ onUnmounted(()=>{
     <TransitionGroup name="toast" tag="div" class="nd-toasts" aria-live="polite">
       <article v-for="item in visible" :key="item.id" class="nd-toast" :data-level="item.level"
         role="button" tabindex="0" :aria-label="`${item.app}：${item.title}`"
+        :title="item.body?`${item.title}\n${item.body}`:item.title"
         @click="clickToast(item)" @keydown.enter="clickToast(item)"
         @mouseenter="pauseToastTimer(item.id)" @mouseleave="resumeToastTimer(item.id)">
         <span class="nd-toast-mark" aria-hidden="true">
@@ -596,7 +608,10 @@ onUnmounted(()=>{
           <span v-else>{{(item.app||'?').slice(0,1).toUpperCase()}}</span>
         </span>
         <span class="nd-toast-copy">
-          <span class="nd-toast-app"><b>{{item.app||'系统通知'}}</b><small>{{item.source==='toast'?'Windows 通知':'应用通知'}} · {{timeLabel(item.created)}}</small></span>
+          <span class="nd-toast-head">
+            <b class="nd-toast-app">{{item.app||'系统通知'}}</b>
+            <small class="nd-toast-time">{{item.source==='toast'?'Windows 通知':'应用通知'}} · {{timeLabel(item.created)}}</small>
+          </span>
           <strong>{{item.title}}</strong>
           <p v-if="item.body">{{item.body}}</p>
         </span>
@@ -637,22 +652,23 @@ onUnmounted(()=>{
 .nd-root{--accent:#b9a8ff;--ink:#f3f4ff;--muted:#9da3c0;--tray-size:36px;--tray-action:46px;--tray-opacity:92%;--tray-blur:24px;--tray-radius:20px;--tray-border:20%;--tray-shadow:36%;--tray-gap:4px;--nd-width:380px;position:relative;display:flex;flex-direction:column;align-items:stretch;gap:8px;width:var(--nd-width);padding:10px 12px;color:var(--ink);font-family:'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif;font-size:12px;line-height:1.4;user-select:none;cursor:default}
 .nd-toasts{display:flex;flex-direction:column;gap:8px}
 .nd-toasts:empty{display:none}
-.nd-toast{position:relative;display:flex;align-items:flex-start;gap:10px;width:100%;padding:10px 10px 10px 14px;border:1px solid #ffffff22;border-radius:16px;background:linear-gradient(165deg,#20243ef5,#161a30f5);box-shadow:inset 0 0 18px #04061a80,inset 0 1px 0 #ffffff14;backdrop-filter:blur(24px) saturate(130%);cursor:pointer;overflow:hidden;transition:border-color .16s,transform .16s}
-.nd-toast::before{content:'';position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 4px 4px 0;background:var(--accent)}
+.nd-toast{position:relative;display:flex;align-items:flex-start;gap:11px;width:100%;padding:12px 12px 12px 14px;border:1px solid #ffffff22;border-radius:16px;background:linear-gradient(165deg,#20243ef5,#161a30f5);box-shadow:inset 0 0 18px #04061a80,inset 0 1px 0 #ffffff14;backdrop-filter:blur(24px) saturate(130%);cursor:pointer;overflow:hidden;transition:border-color .16s,transform .16s}
+.nd-toast::before{content:'';position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 4px 4px 0;background:var(--accent)}
 .nd-toast[data-level='warning']::before{background:#fbbf24}
 .nd-toast[data-level='error']::before{background:#fb7185}
 .nd-toast:hover{border-color:color-mix(in srgb,var(--accent) 45%,transparent);transform:translateY(-1px)}
 .nd-toast:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.nd-toast-mark{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:#ffffff10;overflow:hidden}
-.nd-toast-mark img{width:26px;height:26px;object-fit:contain}
+.nd-toast-mark{display:grid;place-items:center;flex:none;width:36px;height:36px;margin-top:1px;border-radius:11px;background:#ffffff10;overflow:hidden}
+.nd-toast-mark img{width:27px;height:27px;object-fit:contain}
 .nd-toast-mark>span{font-weight:650;color:var(--accent)}
-.nd-toast-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:1px}
-.nd-toast-app{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-.nd-toast-app b{overflow:hidden;color:var(--accent);font-size:10.5px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
-.nd-toast-app small{flex:none;color:#7f87a8;font-size:9.5px}
-.nd-toast-copy strong{display:block;overflow:hidden;font-size:12.5px;font-weight:650;text-overflow:ellipsis;white-space:nowrap}
-.nd-toast-copy p{display:-webkit-box;overflow:hidden;margin:2px 0 0;color:#b8bdd6;font-size:11px;line-height:1.45;word-break:break-word;-webkit-box-orient:vertical;-webkit-line-clamp:3}
-.nd-toast-close{flex:none;margin:-2px -2px 0 0}
+.nd-toast-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
+.nd-toast-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;overflow:hidden}
+.nd-toast-app{flex:0 1 auto;min-width:0;overflow:hidden;color:var(--accent);font-size:11px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.nd-toast-time{flex:none;color:#7f87a8;font-size:10px;white-space:nowrap}
+.nd-toast-copy strong{display:-webkit-box;overflow:hidden;font-size:13px;font-weight:650;line-height:1.4;word-break:break-word;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.nd-toast-copy p{display:-webkit-box;overflow:hidden;margin:2px 0 0;color:#b8bdd6;font-size:11.5px;line-height:1.5;word-break:break-word;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:4}
+.nd-toast-close{flex:none;margin:-3px -3px 0 0;color:#949bb8}
+.nd-toast:hover .nd-toast-close{color:#c7cce4}
 .nd-icon-btn{display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:8px;background:transparent;color:#aab0cc;cursor:pointer;transition:background .14s,color .14s}
 .nd-icon-btn:hover{background:#ffffff14;color:#fff}
 .nd-icon-btn svg{width:14px;height:14px}
@@ -662,7 +678,7 @@ onUnmounted(()=>{
 .nd-error{margin:0;padding:6px 8px;border:1px solid #f48a9a55;border-radius:9px;background:#f48a9a12;color:#ffb3bf;font-size:10.5px;line-height:1.4}
 .nd-floating{position:absolute;left:12px;right:12px;bottom:58px;z-index:5;box-shadow:0 10px 24px #0008}
 
-.nd-bar{--nd-base:#0b0d20;display:flex;align-items:center;gap:5px;width:100%;min-height:calc(var(--tray-size) + 14px);padding:6px 8px;border:1px solid color-mix(in srgb,var(--accent) var(--tray-border),transparent);border-radius:var(--tray-radius);background:color-mix(in srgb,var(--nd-base) var(--tray-opacity),transparent);box-shadow:inset 0 0 16px color-mix(in srgb,#04061a var(--tray-shadow),transparent);backdrop-filter:blur(var(--tray-blur)) saturate(135%);cursor:grab;transition:border-color .15s,background .15s,box-shadow .15s}
+.nd-bar{--nd-base:#0b0d20;display:flex;align-items:center;gap:5px;width:var(--nd-bar-width,100%);margin-left:var(--nd-bar-shift,0px);min-height:calc(var(--tray-size) + 14px);padding:6px 8px;border:1px solid color-mix(in srgb,var(--accent) var(--tray-border),transparent);border-radius:var(--tray-radius);background:color-mix(in srgb,var(--nd-base) var(--tray-opacity),transparent);box-shadow:inset 0 0 16px color-mix(in srgb,#04061a var(--tray-shadow),transparent);backdrop-filter:blur(var(--tray-blur)) saturate(135%);cursor:grab;transition:border-color .15s,background .15s,box-shadow .15s}
 .nd-root.dragging .nd-bar{cursor:grabbing}
 .nd-root[data-style='1'] .nd-bar{--nd-base:#14183a;--nd-tone:#252c5c;background:linear-gradient(135deg,color-mix(in srgb,var(--nd-tone) var(--tray-opacity),transparent),color-mix(in srgb,var(--nd-base) var(--tray-opacity),transparent))}
 .nd-root[data-style='2'] .nd-bar{--nd-base:#111317;border-color:color-mix(in srgb,#ffffff var(--tray-border),transparent);box-shadow:inset 0 0 14px color-mix(in srgb,#000 var(--tray-shadow),transparent)}

@@ -8,6 +8,7 @@
 //! stays intact and nothing is lost when XStar exits.
 
 use crate::store::{Host, R};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
@@ -192,6 +193,7 @@ struct IconEntry {
     callback: u32,
     version: u32,
     tip: String,
+    detail: String,
     hidden: bool,
     icon: String,
     blank: bool,
@@ -199,7 +201,13 @@ struct IconEntry {
     name: String,
     pid: u32,
     app_key: String,
+    /// Stable id for shell controls that Windows 11 renders in XAML instead
+    /// of registering through Shell_NotifyIcon (network, input indicator).
+    synthetic: Option<&'static str>,
 }
+
+const SYNTHETIC_NETWORK: &str = "sys:network";
+const SYNTHETIC_INPUT: &str = "sys:input";
 
 #[derive(Default)]
 struct HostState {
@@ -246,6 +254,9 @@ pub struct TrayIconItem {
 }
 
 fn wire_for(entry: &IconEntry) -> String {
+    if let Some(id) = entry.synthetic {
+        return id.to_string();
+    }
     entry
         .key
         .map(|key| key.wire())
@@ -253,7 +264,9 @@ fn wire_for(entry: &IconEntry) -> String {
 }
 
 fn app_key_for(entry: &IconEntry) -> String {
-    if entry.exe.is_empty() {
+    if let Some(id) = entry.synthetic {
+        id.to_string()
+    } else if entry.exe.is_empty() {
         format!("name:{}", entry.name.to_lowercase())
     } else if is_explorer_exe(&entry.exe) {
         // Explorer hosts several shell icons (volume, battery, Bluetooth) with
@@ -270,6 +283,143 @@ fn tray_changed() {
     }
 }
 
+fn svg_icon(body: &str) -> String {
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 32 32\">{body}</svg>"
+    );
+    format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))
+}
+
+/// A connected UDP socket needs a route but sends no packets, which matches
+/// the shell's "network available" state without touching the Internet.
+fn network_online() -> bool {
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| socket.connect("1.1.1.1:53"))
+        .is_ok()
+}
+
+fn network_entry() -> IconEntry {
+    let online = network_online();
+    let body = if online {
+        r##"<g fill="none" stroke="#e8ecff" stroke-width="2.4" stroke-linecap="round"><path d="M5.5 12.8a15.5 15.5 0 0 1 21 0"/><path d="M9.2 16.8a10.4 10.4 0 0 1 13.6 0"/><path d="M12.7 20.8a5.5 5.5 0 0 1 6.6 0"/></g><circle cx="16" cy="24.8" r="1.9" fill="#e8ecff"/>"##
+    } else {
+        r##"<g fill="none" stroke="#8e96b8" stroke-width="2.4" stroke-linecap="round"><path d="M5.5 12.8a15.5 15.5 0 0 1 21 0"/><path d="M9.2 16.8a10.4 10.4 0 0 1 13.6 0"/><path d="M12.7 20.8a5.5 5.5 0 0 1 6.6 0"/><path d="M6 6l20 20" stroke="#ff9aa8"/></g><circle cx="16" cy="24.8" r="1.9" fill="#8e96b8"/>"##
+    };
+    IconEntry {
+        synthetic: Some(SYNTHETIC_NETWORK),
+        name: "网络".into(),
+        tip: if online { "网络 已连接".into() } else { "网络 未连接".into() },
+        detail: "打开快速设置".into(),
+        icon: svg_icon(body),
+        app_key: SYNTHETIC_NETWORK.into(),
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+fn active_input_indicator() -> (String, String) {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::GetKeyboardLayout,
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    let lang = unsafe {
+        let foreground = GetForegroundWindow();
+        let thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+        };
+        (GetKeyboardLayout(thread) as usize & 0xFFFF) as u16
+    };
+    let (label, description) = match lang {
+        0x0804 | 0x1004 => ("中", "中文（简体）"),
+        0x0404 | 0x0C04 | 0x1404 => ("繁", "中文（繁體）"),
+        0x0411 => ("あ", "日本語"),
+        0x0412 => ("한", "한국어"),
+        _ if lang & 0x3FF == 0x09 => ("ENG", "English"),
+        _ if lang & 0x3FF == 0x07 => ("DE", "Deutsch"),
+        _ if lang & 0x3FF == 0x0C => ("FR", "Français"),
+        _ if lang & 0x3FF == 0x0A => ("ES", "Español"),
+        _ if lang & 0x3FF == 0x19 => ("RU", "Русский"),
+        _ => ("A", "输入法"),
+    };
+    (label.to_string(), description.to_string())
+}
+
+#[cfg(not(windows))]
+fn active_input_indicator() -> (String, String) {
+    ("A".into(), "输入法".into())
+}
+
+fn input_entry() -> IconEntry {
+    let (label, description) = active_input_indicator();
+    let size = if label.chars().count() > 1 { 10.5 } else { 16.0 };
+    let body = format!(
+        "<text x=\"16\" y=\"16\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"'Microsoft YaHei UI','Microsoft YaHei','Segoe UI',sans-serif\" font-size=\"{size}\" font-weight=\"600\" fill=\"#e8ecff\">{label}</text>"
+    );
+    IconEntry {
+        synthetic: Some(SYNTHETIC_INPUT),
+        name: "输入法".into(),
+        tip: format!("输入法 · {description}"),
+        detail: description,
+        icon: svg_icon(&body),
+        app_key: SYNTHETIC_INPUT.into(),
+        ..Default::default()
+    }
+}
+
+/// Windows 11 draws the network and input-method indicators in XAML, so they
+/// never send Shell_NotifyIcon. Recreate them from system state unless the
+/// shell already exposed a matching notification icon.
+fn synthetic_entries(entries: &[IconEntry]) -> Vec<IconEntry> {
+    let mut out = Vec::new();
+    let has_network = entries.iter().any(|entry| {
+        is_explorer_exe(&entry.exe)
+            && shell_tray_action(&entry.name, &entry.tip, &entry.exe)
+                == Some(ShellTrayAction::Network)
+    });
+    let has_input = entries.iter().any(|entry| {
+        if !is_explorer_exe(&entry.exe) {
+            return false;
+        }
+        let text = format!("{} {}", entry.name, entry.tip).to_lowercase();
+        ["输入法", "输入指示", "input indicator", "input method", "language bar"]
+            .iter()
+            .any(|key| text.contains(key))
+    });
+    if !has_network {
+        out.push(network_entry());
+    }
+    if !has_input {
+        out.push(input_entry());
+    }
+    out
+}
+
+fn synthetic_signature() -> String {
+    let (label, description) = active_input_indicator();
+    format!("{}|{label}|{description}", network_online())
+}
+
+fn note_synthetic_changed() {
+    static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+    let signature = synthetic_signature();
+    let changed = match LAST.get_or_init(|| Mutex::new(String::new())).lock() {
+        Ok(mut last) => {
+            if *last == signature {
+                false
+            } else {
+                *last = signature;
+                true
+            }
+        }
+        Err(_) => false,
+    };
+    if changed {
+        tray_changed();
+    }
+}
+
 /// The live tray icons in display order. Pinned applications come first in
 /// their saved order, then the rest sorted by name; stable identity is the
 /// executable path so pins survive application restarts.
@@ -277,7 +427,9 @@ pub fn snapshot() -> R<Vec<TrayIconItem>> {
     if !active() {
         return Err("托盘宿主未启动".into());
     }
-    let entries: Vec<IconEntry> = lock_host().icons.clone();
+    let mut entries: Vec<IconEntry> = lock_host().icons.clone();
+    let synthetic = synthetic_entries(&entries);
+    entries.extend(synthetic);
     let (pinned, order) = match APP.get() {
         Some(app) => {
             let host = app.state::<Host>();
@@ -290,11 +442,12 @@ pub fn snapshot() -> R<Vec<TrayIconItem>> {
         .into_iter()
         .map(|entry| {
             let key = app_key_for(&entry);
+            let synthetic = entry.synthetic.is_some();
             TrayIconItem {
                 id: wire_for(&entry),
                 name: entry.name.clone(),
-                detail: entry.exe.clone(),
-                available: !entry.exe.is_empty(),
+                detail: if synthetic { entry.detail.clone() } else { entry.exe.clone() },
+                available: synthetic || !entry.exe.is_empty(),
                 icon: entry.icon.clone(),
                 pid: entry.pid,
                 blank: entry.blank,
@@ -868,6 +1021,7 @@ unsafe extern "system" fn host_proc(
                 keep_on_top(hwnd);
             } else if wparam == 2 {
                 prune_dead();
+                note_synthetic_changed();
             }
             0
         }
@@ -889,7 +1043,8 @@ fn prune_dead() {
     let before = host.icons.len();
     #[cfg(windows)]
     host.icons.retain(|entry| {
-        entry.hwnd != 0 && unsafe { IsWindow(entry.hwnd as HWND) != 0 }
+        entry.synthetic.is_some()
+            || (entry.hwnd != 0 && unsafe { IsWindow(entry.hwnd as HWND) != 0 })
     });
     let changed = host.icons.len() != before;
     drop(host);
@@ -1008,11 +1163,10 @@ pub fn stop() {
 }
 
 fn find_entry_by_id(id: &str) -> Option<IconEntry> {
-    lock_host()
-        .icons
-        .iter()
-        .find(|entry| wire_for(entry) == id)
-        .cloned()
+    if let Some(entry) = lock_host().icons.iter().find(|entry| wire_for(entry) == id) {
+        return Some(entry.clone());
+    }
+    synthetic_entries(&[]).into_iter().find(|entry| wire_for(entry) == id)
 }
 
 fn is_explorer_exe(exe: &str) -> bool {
@@ -1124,6 +1278,26 @@ fn perform_shell_tray_action(action: ShellTrayAction) -> R {
 pub fn click(id: &str, button: &str) -> R {
     let entry = find_entry_by_id(id).ok_or("托盘图标已不存在")?;
     let context = button == "right";
+    if let Some(kind) = entry.synthetic {
+        #[cfg(windows)]
+        {
+            if kind == SYNTHETIC_NETWORK {
+                if context {
+                    return open_settings_uri("ms-settings:network");
+                }
+                return perform_shell_tray_action(ShellTrayAction::Network);
+            }
+            if kind == SYNTHETIC_INPUT {
+                if context {
+                    return open_settings_uri("ms-settings:regionlanguage");
+                }
+                return crate::bar::system_shortcut("input");
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (kind, context);
+        return Ok(());
+    }
     if entry.callback == 0 || entry.hwnd == 0 {
         // Explorer hosts the volume / network / battery icons with no click
         // callback of their own. Never treat explorer.exe as a launchable app:

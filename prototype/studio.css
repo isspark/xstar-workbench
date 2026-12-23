@@ -1,11 +1,9 @@
 #wall{position:fixed;inset:0;overflow:hidden;z-index:-1;transition:filter .2s}#wall canvas,#wall img{position:absolute;inset:0;width:100%;height:100%}
 #wall img{background:#10121d;object-position:center}
-#motion{position:absolute;inset:-30%;pointer-events:none}
-@media(prefers-reduced-motion:no-preference){
- [data-motion='1'] #motion{background:radial-gradient(2px 2px at 30px 30px,#fff,transparent) 0 0/137px 149px,radial-gradient(3px 3px at 85px 50px,#fff9,transparent) 0 0/263px 227px;animation:drift 22s linear infinite alternate}
- [data-motion='2'] #motion{background:radial-gradient(ellipse at 45% 40%,var(--accent),transparent 48%);opacity:.42;animation:drift 9s ease-in-out infinite alternate}
- @keyframes drift{from{transform:translate(-15%,15%)}to{transform:translate(15%,-15%)}}
-}
+#motion{position:absolute;inset:0;pointer-events:none;overflow:hidden;opacity:0;transition:opacity .6s ease}
+#motion[data-active='1']{opacity:1}
+#motion canvas{position:absolute;inset:0;width:100%;height:100%;display:block;transform-origin:center}
+@media(prefers-reduced-motion:reduce){#motion{display:none}}
 #desk{--base:color-mix(in srgb,#0b0d20 90%,var(--accent));--panel:color-mix(in srgb,var(--base) var(--opacity),transparent);--line:color-mix(in srgb,var(--accent) var(--edge),transparent);--effect:0 14px 35px color-mix(in srgb,#030413 var(--shade),transparent)}
 #desk :is(section,footer){box-shadow:var(--effect);background:var(--panel);backdrop-filter:blur(var(--blur)) saturate(130%);border-color:var(--line)}
 #desk .app{width:var(--size);height:var(--size)}
@@ -138,7 +136,7 @@ body #desk main #clock.placed,body #desk main #clock[data-placed]{position:fixed
 .editing #screen.moving [data-index] .card-grip{pointer-events:auto;cursor:nwse-resize}
 #workshop .widget-list button{white-space:normal;overflow-wrap:anywhere}
 .widget-list+.picks{margin-top:12px}
-.wall-queue{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:10px}.wall-item{display:flex;align-items:center;gap:7px;min-width:0;border:1px solid var(--hair);background:#ffffff08;padding:5px;border-radius:9px}.wall-item img{width:42px;height:30px;object-fit:cover;border-radius:5px;flex:none}.wall-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:12px}.wall-item button{padding:4px;flex:none}.wall-item button svg{width:14px;height:14px}
+.wall-queue{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;margin-top:10px}.wall-item{display:flex;align-items:center;gap:9px;min-width:0;border:1px solid var(--hair);background:#ffffff08;padding:6px;border-radius:11px;transition:border-color .15s,background .15s}.wall-item.active{border-color:var(--ui);background:color-mix(in srgb,var(--ui) 12%,transparent)}.wall-item img{width:76px;height:50px;object-fit:cover;border-radius:7px;flex:none;background:#10111a}.wall-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;font-size:12px}.wall-item button{padding:5px;flex:none}.wall-item button svg{width:14px;height:14px}
 body #desk footer{--panel:color-mix(in srgb,var(--base) var(--dock-opacity),transparent);--line:color-mix(in srgb,var(--accent) var(--dock-border,var(--edge)),transparent);--effect:inset 0 0 18px color-mix(in srgb,#030413 var(--dock-shadow,var(--shade)),transparent),inset 0 1px 0 #ffffff14;--size:var(--dock-size);--along:calc(var(--dock-offset-pct) + var(--dock-inset) * (1 - 2 * var(--dock-fraction,.5)));gap:var(--dock-gap);max-width:calc(100% - 2 * var(--dock-inset));max-height:calc(100% - 2 * var(--dock-inset));padding:clamp(5px,calc(var(--size) * .24),18px);backdrop-filter:blur(var(--dock-blur,var(--blur))) saturate(130%)}
 body #desk footer.clear{background:transparent!important;box-shadow:none!important;backdrop-filter:none!important}
 body[data-style='2'] #desk footer{--line:color-mix(in srgb,#1f2940 var(--dock-border,var(--edge)),transparent)}

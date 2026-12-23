@@ -5,8 +5,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{Emitter, State};
+use std::io::{Read, Write};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{Emitter, Manager, State};
 use crate::store::{Host, R};
 
 const API_KEY: &str = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh";
@@ -120,22 +122,31 @@ pub async fn fnmusic_sync_library(app: tauri::AppHandle, host: State<'_,Host>) -
     let token=login(&client,&address,&username,&password).await?;
     let mut all_tracks=Vec::new();
     let page_size=100u32;
-    { let state=host.0.lock().map_err(|_| "状态锁定失败")?; state.db.execute("DELETE FROM fnmusic_tracks",[]).map_err(|_| "保存飞牛音乐曲库失败")?; }
     for page in 1..=2000u32 {
         let _=app.emit("fnmusic-sync-progress",FnMusicSyncProgress{phase:"loading".into(),page,discovered:all_tracks.len(),message:format!("正在读取第 {page} 页…")});
         let root=api_get(&client,&address,&token,"/track/list",&[("page".into(),page.to_string()),("size".into(),page_size.to_string()),("sort".into(),"createdAt,desc".into())]).await?;
         let rows=find_array(&root,&["content","records","items","list","data"]).unwrap_or_default();
         let row_count=rows.len();
         let page_tracks=rows.iter().filter_map(parse_track).collect::<Vec<_>>();
-        all_tracks.extend(page_tracks.iter().cloned());
-        { let state=host.0.lock().map_err(|_| "状态锁定失败")?; for track in &page_tracks {state.db.execute("INSERT OR REPLACE INTO fnmusic_tracks(guid,title,artist,album,quality,duration_ms,cover_id) VALUES(?,?,?,?,?,?,?)",params![track.guid,track.title,track.artist,track.album,track.quality,track.duration_ms,track.cover_id]).map_err(|_| "保存飞牛音乐曲库失败")?;} }
+        all_tracks.extend(page_tracks);
         let _=app.emit("fnmusic-sync-progress",FnMusicSyncProgress{phase:"loading".into(),page,discovered:all_tracks.len(),message:format!("已读取 {} 首歌曲",all_tracks.len())});
         if row_count < page_size as usize { break; }
     }
     if all_tracks.is_empty() { return Err("飞牛音乐返回空曲库，请检查账号权限或服务地址".into()); }
     let timestamp=now();
     let _=app.emit("fnmusic-sync-progress",FnMusicSyncProgress{phase:"saving".into(),page:0,discovered:all_tracks.len(),message:format!("正在整理 {} 首歌曲…",all_tracks.len())});
-    { let state=host.0.lock().map_err(|_| "状态锁定失败")?; state.db.execute("UPDATE fnmusic_settings SET token=?,updated_at=? WHERE id=1",params![token,timestamp]).map_err(|_| "保存飞牛音乐设置失败")?; }
+    {
+        // Publish the newly downloaded library and token as one transaction so
+        // a failed or interrupted sync never destroys the previous collection.
+        let mut state=host.0.lock().map_err(|_| "状态锁定失败")?;
+        let tx=state.db.transaction().map_err(|_| "保存飞牛音乐曲库失败")?;
+        tx.execute("DELETE FROM fnmusic_tracks",[]).map_err(|_| "保存飞牛音乐曲库失败")?;
+        for track in &all_tracks {
+            tx.execute("INSERT OR REPLACE INTO fnmusic_tracks(guid,title,artist,album,quality,duration_ms,cover_id) VALUES(?,?,?,?,?,?,?)",params![track.guid,track.title,track.artist,track.album,track.quality,track.duration_ms,track.cover_id]).map_err(|_| "保存飞牛音乐曲库失败")?;
+        }
+        tx.execute("UPDATE fnmusic_settings SET token=?,updated_at=? WHERE id=1",params![token,timestamp]).map_err(|_| "保存飞牛音乐设置失败")?;
+        tx.commit().map_err(|_| "保存飞牛音乐曲库失败")?;
+    }
     let _=app.emit("fnmusic-library-changed",());
     Ok(FnMusicSyncResult{tracks:all_tracks,synced_at:timestamp})
 }
@@ -151,56 +162,146 @@ pub async fn fnmusic_lyrics(host: State<'_,Host>, guid: String) -> R<FnMusicLyri
     Ok(FnMusicLyrics{content})
 }
 
-#[tauri::command]
-pub async fn fnmusic_stream_url(host: State<'_,Host>, guid: String) -> R<String> {
-    let (address,username,password,token)={let state=host.0.lock().map_err(|_| "状态锁定失败")?;read_config(&state.db)?};
-    let listener=std::net::TcpListener::bind(("127.0.0.1",0)).map_err(|_| "无法启动音频代理")?;
-    let port=listener.local_addr().map_err(|_| "无法读取音频代理地址")?.port();
-    std::thread::spawn(move || {
-        use std::sync::{Arc, Mutex};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let _=listener.set_nonblocking(true);
-        // Keep the proxy alive for short idle periods so the audio element can
-        // reconnect with a Range request when playback is handed between
-        // windows or resumed from the shared position.
-        let active=Arc::new(AtomicUsize::new(0));
-        let last_activity=Arc::new(Mutex::new(std::time::Instant::now()));
-        let mut served=0usize;
-        loop {
-            match listener.accept() {
-                Ok((mut stream,_)) => {
-                    served+=1;
-                    *last_activity.lock().unwrap()=std::time::Instant::now();
-                    active.fetch_add(1,Ordering::SeqCst);
-                    let active=active.clone();
-                    let last_activity=last_activity.clone();
-                    let address=address.clone(); let username=username.clone(); let password=password.clone(); let token=token.clone(); let guid=guid.clone();
-                    std::thread::spawn(move || {
-                        let mut request=[0u8;8192]; let size=std::io::Read::read(&mut stream,&mut request).unwrap_or(0); let text=String::from_utf8_lossy(&request[..size]);
-                        let range=text.lines().find(|line|line.to_ascii_lowercase().starts_with("range:")).and_then(|v|v.split_once(':').map(|(_,x)|x.trim().to_string()));
-                        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build();
-                        let result=runtime.ok().and_then(|rt|rt.block_on(async move {
-                            let client=Client::builder().connect_timeout(std::time::Duration::from_secs(8)).timeout(std::time::Duration::from_secs(120)).build().ok()?;
-                            let auth=if token.as_deref().unwrap_or("").is_empty(){login(&client,&address,&username,&password).await.ok()?}else{token.unwrap()};
-                            let query=vec![("guid".to_string(),guid)]; let path="/track/stream"; let mut req=client.get(api_url(&address,path,&query)).header("Cookie",format!("music-token={auth}"));
-                            for (key,value) in request_headers("GET",path,&query,""){req=req.header(key,value)} if let Some(range)=range{req=req.header("Range",range)}
-                            let response=req.send().await.ok()?; let status=response.status().as_u16(); let mut headers=format!("HTTP/1.1 {} OK\r\nAccess-Control-Allow-Origin: *\r\n",status); for key in ["content-type","content-length","content-range","accept-ranges"]{if let Some(value)=response.headers().get(key).and_then(|v|v.to_str().ok()){headers.push_str(&format!("{}: {}\r\n",key,value))}} headers.push_str("\r\n"); std::io::Write::write_all(&mut stream,headers.as_bytes()).ok()?; let mut body=response.bytes_stream(); while let Some(chunk)=body.next().await{let chunk=chunk.ok()?;std::io::Write::write_all(&mut stream,&chunk).ok()?;} Some(())
-                        })); let _=result;
-                        *last_activity.lock().unwrap()=std::time::Instant::now();
-                        active.fetch_sub(1,Ordering::SeqCst);
-                    });
-                }
-                Err(error) if error.kind()==std::io::ErrorKind::WouldBlock => {
-                    let idle=active.load(Ordering::SeqCst)==0;
-                    let timeout=if served==0 {std::time::Duration::from_secs(60)} else {std::time::Duration::from_secs(60)};
-                    if idle && last_activity.lock().unwrap().elapsed()>timeout { break; }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(_) => break,
+static PROXY: OnceLock<R<u16>> = OnceLock::new();
+static STREAMING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn music_is_playing() -> bool {
+    STREAMING.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
+struct StreamGuard;
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        STREAMING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn read_request_head(stream: &mut std::net::TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    loop {
+        let size = stream.read(&mut chunk).ok()?;
+        if size == 0 { break; }
+        buf.extend_from_slice(&chunk[..size]);
+        if buf.windows(4).any(|window| window == b"\r\n\r\n") || buf.len() > 32768 { break; }
+    }
+    if buf.is_empty() { return None; }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn write_http_status(stream: &mut std::net::TcpStream, status: u16, reason: &str, body: &str) {
+    let head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}", body.len());
+    let _ = stream.write_all(head.as_bytes());
+}
+
+fn update_token(app: &tauri::AppHandle, token: &str) {
+    let host = app.state::<Host>();
+    if let Ok(state) = host.0.lock() {
+        let _ = state.db.execute("UPDATE fnmusic_settings SET token=? WHERE id=1", params![token]);
+    };
+}
+
+async fn proxy_stream(mut stream: std::net::TcpStream, method: String, range: Option<String>, guid: String, app: tauri::AppHandle, client: Client) -> Option<()> {
+    STREAMING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _stream_guard = StreamGuard;
+    let (address, username, password, stored_token) = {
+        let host = app.state::<Host>();
+        let state = host.0.lock().ok()?;
+        read_config(&state.db).ok()?
+    };
+    let mut auth = match stored_token.filter(|value| !value.is_empty()) {
+        Some(value) => value,
+        None => match tokio::time::timeout(Duration::from_secs(20), login(&client, &address, &username, &password)).await.ok().and_then(Result::ok) {
+            Some(value) => { update_token(&app, &value); value }
+            None => { write_http_status(&mut stream, 502, "Bad Gateway", "无法登录飞牛音乐"); return None; }
+        }
+    };
+    let path = "/track/stream";
+    let query = vec![("guid".to_string(), guid.clone())];
+    for attempt in 0..2 {
+        let mut request = client.get(api_url(&address, path, &query)).header("Cookie", format!("music-token={auth}"));
+        for (key, value) in request_headers("GET", path, &query, "") { request = request.header(key, value); }
+        if let Some(range) = &range { request = request.header("Range", range); }
+        let response = match tokio::time::timeout(Duration::from_secs(20), request.send()).await {
+            Ok(Ok(response)) => response,
+            _ => { write_http_status(&mut stream, 502, "Bad Gateway", "音频请求失败"); return None; }
+        };
+        let status = response.status();
+        if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 && !password.is_empty() {
+            if let Ok(Ok(fresh)) = tokio::time::timeout(Duration::from_secs(20), login(&client, &address, &username, &password)).await {
+                update_token(&app, &fresh);
+                auth = fresh;
+                continue;
             }
         }
+        let mut head = format!("HTTP/1.1 {} {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nConnection: close\r\n", status.as_u16(), status.canonical_reason().unwrap_or("OK"));
+        for key in ["content-type", "content-length", "content-range", "accept-ranges", "cache-control", "etag", "last-modified"] {
+            if let Some(value) = response.headers().get(key).and_then(|value| value.to_str().ok()) {
+                head.push_str(&format!("{key}: {value}\r\n"));
+            }
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes()).ok()?;
+        if method.eq_ignore_ascii_case("HEAD") { return Some(()); }
+        let mut body = response.bytes_stream();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(30), body.next()).await {
+                Ok(Some(Ok(chunk))) => if stream.write_all(&chunk).is_err() { return Some(()); },
+                _ => break,
+            }
+        }
+        return Some(());
+    }
+    None
+}
+
+fn start_proxy(app: tauri::AppHandle) -> R<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "无法启动音频代理")?;
+    let port = listener.local_addr().map_err(|_| "无法读取音频代理地址")?.port();
+    // A single shared client keeps TLS connections warm across Range requests
+    // and track changes; streaming requests must not use a total timeout or
+    // long tracks get cut off by the proxy.
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_nodelay(true)
+        .build()
+        .map_err(|_| "无法初始化音频网络连接")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| "无法启动音频代理运行时")?;
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut stream) = incoming else { continue; };
+            let _ = stream.set_nodelay(true);
+            let app = app.clone();
+            let client = client.clone();
+            let handle = runtime.handle().clone();
+            std::thread::spawn(move || {
+                let Some(text) = read_request_head(&mut stream) else { return; };
+                let first = text.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("GET").to_string();
+                let target = parts.next().unwrap_or("");
+                let Some(raw_guid) = target.split_once("?guid=").and_then(|(_, value)| value.split('&').next()).filter(|value| !value.is_empty()) else {
+                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    return;
+                };
+                let guid = urlencoding::decode(raw_guid).map(|value| value.into_owned()).unwrap_or_else(|_| raw_guid.to_string());
+                let range = text.lines().find(|line| line.to_ascii_lowercase().starts_with("range:")).and_then(|value| value.split_once(':').map(|(_, value)| value.trim().to_string()));
+                let _ = handle.block_on(proxy_stream(stream, method, range, guid, app, client));
+            });
+        }
     });
-    Ok(format!("http://127.0.0.1:{port}/stream"))
+    Ok(port)
+}
+
+#[tauri::command]
+pub async fn fnmusic_stream_url(app: tauri::AppHandle, _host: State<'_,Host>, guid: String) -> R<String> {
+    let port = match PROXY.get_or_init(|| start_proxy(app)) {
+        Ok(port) => *port,
+        Err(error) => return Err(error.clone()),
+    };
+    Ok(format!("http://127.0.0.1:{port}/stream?guid={}", urlencoding::encode(&guid)))
 }
 
 #[cfg(test)]

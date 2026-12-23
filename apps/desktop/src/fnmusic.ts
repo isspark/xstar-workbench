@@ -62,6 +62,7 @@ let pendingRemoteState: SyncedState | undefined
 let playbackOwnerId: string | null = null
 let loadedTrackId: string | null = null
 let lyricTrackId: string | null = null
+let lastProgressBroadcast = 0
 const audio = typeof Audio !== 'undefined' ? new Audio() : null
 
 const CHANNEL_NAME = 'xstar-fnmusic'
@@ -350,7 +351,11 @@ if (audio) {
       durationMs.value = audio.duration * 1000
       progress.value = audio.currentTime / audio.duration * 100
     }
-    broadcastState()
+    const stamp = Date.now()
+    if (stamp - lastProgressBroadcast >= 500) {
+      lastProgressBroadcast = stamp
+      broadcastState()
+    }
   })
   audio.addEventListener('play', () => {
     if (!ownsPlayback()) return

@@ -6,11 +6,11 @@ import TrayPanel from './TrayPanel.vue'
 
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
 const props=defineProps<{
-  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;dockTop:boolean
+  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
   keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean
 }>()
 const emit=defineEmits<{
-  plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[]
+  plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[];winDAppDesktop:[];hideNativeTaskbar:[]
    system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group',index?:string];exitSafe:[]
 }>()
 const categories={desktop:['桌面与外观',Monitor],dock:['Dock 与任务栏',PanelBottom],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
@@ -102,6 +102,11 @@ function prefResizeKey(e:KeyboardEvent){
           </button>
         </div>
         <p>{{modes[mode][1]}}</p>
+        <div class="pref-label">Win+D 行为</div>
+        <div class="pref-box">
+          <button role="switch" :aria-checked="winDAppDesktop" :disabled="busy" @click="emit('winDAppDesktop')">按 Win+D 返回 XStar 桌面<i class="switch-track"/></button>
+        </div>
+        <p>{{winDAppDesktop?'Win+D 会停留在 XStar 桌面，Dock 始终保留；再次按下恢复其他窗口。':'Win+D 会显示 Windows 原生桌面，Dock 仍保持在桌面层；再次按下恢复 XStar 桌面和窗口。'}}</p>
         <div class="pref-label">个性化</div>
         <div class="pref-box">
           <button @click="emit('studio',0)"><Palette/>主题工坊<ChevronRight/></button>
@@ -116,8 +121,9 @@ function prefResizeKey(e:KeyboardEvent){
           <button @click="emit('studio',4)"><Layers/>托盘 Dock 外观<ChevronRight/></button>
            <button role="switch" :aria-checked="bar" :disabled="busy||!dock" @click="emit('bar')">XStar 任务栏<i class="switch-track"/></button>
            <button role="switch" :aria-checked="dockTop" :disabled="busy||!dock" @click="emit('dockTop')">Dock 置顶显示<i class="switch-track"/></button>
+           <button role="switch" :aria-checked="hideNativeTaskbar" :disabled="busy||safe" @click="emit('hideNativeTaskbar')">隐藏 Windows 原生任务栏<i class="switch-track"/></button>
         </div>
-        <p>{{dock?'仅本次运行生效，覆盖主屏底部任务区，保留系统托盘。':'请先在插件中心启用 Dock 任务栏。'}}</p>
+        <p>{{dock?'仅本次运行生效，覆盖主屏底部任务区，保留系统托盘。':'请先在插件中心启用 Dock 任务栏。'}}{{hideNativeTaskbar?' 原生任务栏（含系统托盘）已隐藏，系统区可从 XStar 任务栏或 Dock 打开；退出或隐藏到托盘时自动恢复。':''}}</p>
          <div class="pref-label">Windows</div>
          <TrayPanel/>
          <div class="pref-box">
