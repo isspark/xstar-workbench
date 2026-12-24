@@ -6,7 +6,7 @@ import {resolve} from 'node:path'
 // Share the original artwork, styles and studio, without shipping the demo runtime.
 const assets=resolve('.tools/desktop')
 mkdirSync(assets,{recursive:true})
-for(const file of ['ui.css','shared.js','studio.css','studio.js','walls.js','sky.js'])
+for(const file of ['ui.css','shared.js','studio.css','studio.js','card-align.js','walls.js','sky.js'])
   copyFileSync(`prototype/${file}`,`${assets}/${file}`)
 copyFileSync('apps/desktop/src/studio-host.js',`${assets}/studio-host.js`)
 cpSync('prototype/assets',`${assets}/assets`,{recursive:true})

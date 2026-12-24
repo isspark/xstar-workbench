@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import MonitorChart from './MonitorChart.vue'
-import {fmtBytes,fmtGb,fmtPct,fmtRate,fmtTemp,type MonitorHistory,type MonitorSnapshot} from './monitor'
+import {fmtBytes,fmtGb,fmtPct,fmtRate,fmtTemp,MONITOR_CARD_DEFAULT,type MonitorCardConfig,type MonitorCardItemKey,type MonitorHistory,type MonitorSnapshot} from './monitor'
 
-const props=defineProps<{snapshot:MonitorSnapshot|null;history:MonitorHistory}>()
+const props=defineProps<{snapshot:MonitorSnapshot|null;history:MonitorHistory;config?:MonitorCardConfig}>()
+const shown=(key:MonitorCardItemKey)=>props.config?.[key]??MONITOR_CARD_DEFAULT[key]
+const dataTileCount=computed(()=>['cpu','memory','gpu','network'].filter(key=>shown(key as MonitorCardItemKey)).length)
 
 const cpu=computed(()=>props.snapshot?.cpu)
 const memory=computed(()=>props.snapshot?.memory)
@@ -34,8 +36,11 @@ const volumePct=computed(()=>{
 })
 const tempChips=computed(()=>{
  const readings=props.snapshot?.temperatures.state==='ok'?props.snapshot.temperatures.value??[]:[]
- const rows:[string,string][]=[['cpu','CPU'],['gpu','GPU'],['motherboard','主板']]
- return rows.map(([kind,label])=>{
+ const rows:[string,string,MonitorCardItemKey][]=[
+  ['cpu','CPU','temp_cpu'],['gpu','GPU','temp_gpu'],['motherboard','主板','temp_motherboard'],
+  ['memory','内存','temp_memory'],['storage','硬盘','temp_storage'],
+ ]
+ return rows.filter(([, ,key])=>shown(key)).map(([kind,label])=>{
   let list=readings.filter(item=>item.kind===kind)
   if(kind==='gpu'&&!list.length){
    list=gpus.value.filter(gpu=>gpu.temperature!=null).map(gpu=>({id:gpu.id,kind:'gpu',label:gpu.name,hardware:gpu.name,temperature:gpu.temperature!,source:gpu.source}))
@@ -61,29 +66,29 @@ const warming=computed(()=>!props.snapshot||Object.values(props.snapshot).every(
 
 <template>
   <div class="monitor-card" :class="{warming}">
-    <div class="monitor-grid">
-      <div class="monitor-tile" :class="cpu?.state">
+    <div class="monitor-grid" :class="`cols-${Math.min(2,dataTileCount)}`" v-if="dataTileCount">
+      <div v-if="shown('cpu')" class="monitor-tile" :class="cpu?.state">
         <div class="tile-head"><span>CPU</span><b>{{fmtPct(cpu?.state==='ok'?cpu?.value?.usagePct:undefined)}}</b></div>
         <div class="tile-chart"><MonitorChart :points="history.cpu" :max="100" color="#5cd9bb" compact label="CPU 使用率"/></div>
       </div>
-      <div class="monitor-tile" :class="memory?.state">
+      <div v-if="shown('memory')" class="monitor-tile" :class="memory?.state">
         <div class="tile-head"><span>内存</span><b>{{fmtPct(memoryUsed)}}</b></div>
         <div class="tile-chart"><MonitorChart :points="history.memory" :max="100" color="#87bcff" compact label="内存使用率"/></div>
         <small v-if="memory?.value">{{fmtGb(memory.value.used)}} / {{fmtGb(memory.value.total)}}</small>
       </div>
-      <div class="monitor-tile" :class="snapshot?.gpus.state">
+      <div v-if="shown('gpu')" class="monitor-tile" :class="snapshot?.gpus.state">
         <div class="tile-head"><span :title="primaryGpu?.name||'GPU'">GPU</span><b>{{fmtPct(primaryGpu?.usagePct??undefined)}}</b></div>
         <div class="tile-chart"><MonitorChart :points="primaryGpuHistory" :max="100" color="#ffafbf" compact label="GPU 使用率"/></div>
         <small v-if="primaryGpu">{{primaryGpu.memoryTotal?`显存 ${fmtBytes(primaryGpu.memoryUsed)} / ${fmtBytes(primaryGpu.memoryTotal)}`:primaryGpu.name}}</small>
         <small v-else-if="gpus.length===0&&snapshot?.gpus.state==='unavailable'">不可用</small>
       </div>
-      <div class="monitor-tile" :class="network?.state">
+      <div v-if="shown('network')" class="monitor-tile" :class="network?.state">
         <div class="tile-head"><span>网络</span><b class="rate">{{fmtRate(network?.state==='ok'?network?.value?.rxBps:undefined)}}</b></div>
         <div class="tile-chart"><MonitorChart :points="history['net:rx']" color="#b49aff" compact label="网络下行速率"/></div>
         <small>↑ {{fmtRate(network?.state==='ok'?network?.value?.txBps:undefined)}}</small>
       </div>
     </div>
-    <div class="monitor-disk-line" v-if="primaryVolume">
+    <div class="monitor-disk-line" v-if="shown('disk')&&primaryVolume">
       <span class="disk-name">{{primaryVolume.label||primaryVolume.mount}}</span>
       <span class="disk-bar"><i :style="{width:`${Math.min(100,volumePct??0)}%`}"/></span>
       <span class="disk-value">{{fmtPct(volumePct)}}</span>
@@ -99,6 +104,7 @@ const warming=computed(()=>!props.snapshot||Object.values(props.snapshot).every(
 <style scoped>
 .monitor-card{display:flex;flex-direction:column;gap:5px;min-height:0}
 .monitor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px}
+.monitor-grid.cols-1{grid-template-columns:minmax(0,1fr)}
 .monitor-tile{min-width:0;padding:4px 7px 3px;border-radius:9px;background:color-mix(in srgb,currentColor 5%,transparent);display:grid;gap:1px}
 .tile-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0}
 .tile-head span{font-size:10.5px;opacity:.72;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -9,7 +9,7 @@ import ControlCenter from './ControlCenter.vue'
 import {usePageWindow} from './pageWindow'
 import MonitorCard from './MonitorCard.vue'
 import MonitorPage from './MonitorPage.vue'
-import {useMonitor} from './monitor'
+import {MONITOR_CARD_DEFAULT,useMonitor,type MonitorCardConfig,type MonitorCardItemKey} from './monitor'
 import DesktopFiles from './DesktopFiles.vue'
 import {useResident} from './resident'
 import {apps,useDockTasks,useThumbnails,useAppNotifications,dockLabel,dockMenu,setPin,type DockItem,type Task} from './dockTasks'
@@ -56,7 +56,7 @@ function cancelPage(event:Event){
   if(pageHistory.value.length){event.preventDefault();void backPage()}
 }
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
-type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];hidden_cards?:string[];theme:unknown;safe_mode:boolean;interval?:number;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
+type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];hidden_cards?:string[];theme:unknown;safe_mode:boolean;interval?:number;monitor_card?:Partial<MonitorCardConfig>;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
 const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',fnmusic:'音乐管理',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,fnmusic:Music2,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
@@ -166,7 +166,7 @@ async function toggleKeys(enabled:boolean){
   keysEnabled.value=enabled
   localStorage.setItem('xstar-hotkeys',enabled?'on':'off')
 }
-const now=ref(new Date()), interval=ref(2)
+const now=ref(new Date()), interval=ref(2), monitorCard=ref<MonitorCardConfig>({...MONITOR_CARD_DEFAULT})
 const project=ref(''), newPath=ref(''), projects=ref<string[]>([]), tool=ref('')
 const tools=computed(()=>plugins.value.filter(p=>['opencode','codex'].includes(p.id)&&p.enabled))
 const recent=ref<[string,string][]>([])
@@ -320,12 +320,17 @@ async function setMonitorInterval(seconds:number){
   try{const saved=await invoke<number>('set_monitor_interval',{interval:seconds});interval.value=saved;changed()}
   catch(e){report(e)}
 }
+async function setMonitorCardItem(key:MonitorCardItemKey,enabled:boolean){
+  try{monitorCard.value={...MONITOR_CARD_DEFAULT,...await invoke<Partial<MonitorCardConfig>>('set_monitor_card_item',{key,enabled})};changed()}
+  catch(e){report(e)}
+}
 async function refresh(){
   const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
   plugins.value=list
   hidden.value=cfg.hidden
   hiddenCards.value=cfg.hidden_cards??[]
   interval.value=cfg.interval??2
+  monitorCard.value={...MONITOR_CARD_DEFAULT,...cfg.monitor_card}
   if(active('pomodoro'))void pomodoro.refresh().catch(()=>{})
   else pomodoro.clear()
   pins.value=cfg.pins
@@ -767,7 +772,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     <div class="right">
       <section v-if="cardShown('monitor')" data-card="monitor" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'monitor',title:'系统资源'})">
         <h3><Activity/>系统资源<button aria-label="资源详情" @click="openPage('metrics')"><Ellipsis/></button></h3>
-        <div class="card-body"><MonitorCard :snapshot="monitorSnapshot" :history="monitorHistory"/></div>
+        <div class="card-body"><MonitorCard :snapshot="monitorSnapshot" :history="monitorHistory" :config="monitorCard"/></div>
         <button class="card-grip" aria-label="调整系统资源卡片大小"></button>
       </section>
       <i v-if="cardShown('monitor')" aria-hidden="true" class="card-space"></i>
@@ -873,8 +878,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
          <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
          <FnMusicPage v-else-if="panelOpen&&page==='fnmusic'&&active('fnmusic')"/>
          <p v-else-if="page==='fnmusic'" class="shell-note">飞牛音乐插件未启用，请前往插件中心启用。</p>
-        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :interval="interval" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart" :initial-tab="settingsTab"
-            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @win-d-app-desktop="run(async()=>{const next=!winDAppDesktop;await invoke('set_win_d_xstar_desktop',{enabled:next});winDAppDesktop=next})" @hide-native-taskbar="run(async()=>{const next=!hideNativeTaskbar;await invoke('set_hide_native_taskbar',{enabled:next});hideNativeTaskbar=next;channel.postMessage({nativeTaskbar:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @interval="setMonitorInterval" @exit-safe="exitSafeMode"/>
+        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :interval="interval" :monitor-card="monitorCard" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart" :initial-tab="settingsTab"
+            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @win-d-app-desktop="run(async()=>{const next=!winDAppDesktop;await invoke('set_win_d_xstar_desktop',{enabled:next});winDAppDesktop=next})" @hide-native-taskbar="run(async()=>{const next=!hideNativeTaskbar;await invoke('set_hide_native_taskbar',{enabled:next});hideNativeTaskbar=next;channel.postMessage({nativeTaskbar:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @interval="setMonitorInterval" @monitor-card-item="setMonitorCardItem" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>
         <p v-if="error" class="shell-error" role="alert">{{error}}</p>
         </div>

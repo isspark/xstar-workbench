@@ -57,6 +57,12 @@ const photoModes=[
 ]
 let tab=0,mine=false,selected=0,snap=true,undo=[],redo=[],before,drag,renaming=-1,wallpaperTimer=0,wallpaperTimerKey='',wallpaperIndex=0,wallSourceView=''
 let wallLayer=null,wallLayerKey='',wallPending=null,wallPendingKey='',wallTransitionToken=0,wallCleanupTimer=0,wallAutoSwitch=false
+const wallEffects=['fade','slide-left','slide-right','slide-up','slide-down','zoom-in','zoom-out','blur','iris','wipe-right','wipe-up','diagonal','split','flip','spin','flash','drift']
+let wallLastEffect=''
+function pickWallEffect(){
+ const pool=wallEffects.filter(name=>name!==wallLastEffect)
+ return wallLastEffect=pool[Math.floor(Math.random()*pool.length)]
+}
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
 function applyWallpaper(wall,t,current){
@@ -86,6 +92,7 @@ function applyWallpaper(wall,t,current){
   const previous=wallLayer&&wallLayer.isConnected?wallLayer:(existing&&existing.isConnected?existing:null)
   const reduce=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   wall.classList.toggle('wall-auto',auto)
+  wall.dataset.transition=previous&&previous!==next?pickWallEffect():'fade'
   if(previous&&previous!==next){previous.classList.remove('is-current','is-entering');previous.classList.add('is-leaving');previous.style.zIndex='1'}
   next.classList.remove('is-pending');next.style.zIndex='2'
   void next.offsetWidth
@@ -97,10 +104,10 @@ function applyWallpaper(wall,t,current){
    wallCleanupTimer=0
    ;[...wall.children].forEach(el=>{if(el!==next&&el.id!=='motion')el.remove()})
    next.classList.remove('is-entering','is-leaving','is-pending');next.style.zIndex=''
-   wall.classList.remove('wall-auto')
+   wall.classList.remove('wall-auto');delete wall.dataset.transition
   }
   if(reduce){finish();return}
-  wallCleanupTimer=window.setTimeout(finish,auto?1600:980)
+  wallCleanupTimer=window.setTimeout(finish,auto?2800:1700)
  }
  if(current){
   const img=next
@@ -179,7 +186,7 @@ function change(patch){
 }
 function travel(from,to){if(!from.length)return;to.push(draft);draft=from.pop();draw()}
 function studio(startTab=0){
-  dlg.close();draft=structuredClone(s.theme);undo=[];redo=[];mine=false;tab=startTab;before=drag=null;selected=blocks().find(([el])=>el.textContent)?.[1]??0
+  dlg.close();window.xstarCardAlign?.end();draft=structuredClone(s.theme);undo=[];redo=[];mine=false;tab=startTab;before=drag=null;selected=blocks().find(([el])=>el.textContent)?.[1]??0
  foldState.clear();foldDefaults.clear();wallSourceView=''
  document.querySelectorAll('#desk button').forEach(b=>b.disabled=true)
  document.body.classList.add('editing');workshop.hidden=false
@@ -196,7 +203,7 @@ function leave(apply){
    if(typeof broadcastThemeNow==='function')broadcastThemeNow(restored)
    else window.dispatchEvent(new CustomEvent('xstar-theme-preview',{detail:restored}))
   }
-  draft=null;workshop.hidden=true;workshop.innerHTML='';document.body.classList.remove('editing');stage.style.cssText=screenEl.style.cssText='';render();theme();$('#desk [data-action="launcher"]')?.focus()
+  window.xstarCardAlign?.end();draft=null;workshop.hidden=true;workshop.innerHTML='';document.body.classList.remove('editing');stage.style.cssText=screenEl.style.cssText='';render();theme();$('#desk [data-action="launcher"]')?.focus()
 }
 const control=(cmd,label,active=false,title='')=>`<button data-do="${cmd}" aria-pressed="${active}" ${title?`aria-label="${title}" title="${title}"`:''}>${label}</button>`
 const groupTitle=(title,value='')=>`<h4>${title}<span>${value}</span></h4>`
@@ -447,20 +454,32 @@ stage.onpointerdown=e=>{
  e.preventDefault();stage.setPointerCapture(e.pointerId);selected=+el.dataset.index
  drag={el,x:e.clientX,y:e.clientY,old:draft||s.theme,box:measure(el),resize,pointer:e.pointerId}
  if(draft)draw()
- else {document.body.classList.add('adjusting');el.classList.add('dragging');el.dataset.dragging='true'}
+ else {window.xstarCardAlign?.begin(el);document.body.classList.add('adjusting');el.classList.add('dragging');el.dataset.dragging='true'}
 }
 stage.onpointermove=e=>{
  if(!drag||drag.pointer!==e.pointerId)return
  const {el,old,box,resize}=drag,b={...box},dx=(e.clientX-drag.x)/b.area.scale,dy=(e.clientY-drag.y)/b.area.scale
  if(!drag.next&&Math.hypot(dx,dy)<3)return
- const align=v=>draft&&snap?Math.round(v/12)*12:v
- if(resize){b.w=Math.min(b.area.width-b.x,align(b.w+dx));b.h=Math.min(b.area.height-b.y,align(b.h+dy))}
- else {b.x=align(b.x+dx);b.y=align(b.y+dy)}
+ if(draft){
+  const align=v=>snap?Math.round(v/12)*12:v
+  if(resize){b.w=Math.min(b.area.width-b.x,align(b.w+dx));b.h=Math.min(b.area.height-b.y,align(b.h+dy))}
+  else {b.x=align(b.x+dx);b.y=align(b.y+dy)}
+ }else{
+  // Desktop cards share smart guides with every other visible card (including Todo widgets).
+  const raw=resize?{x:b.x,y:b.y,w:b.w+dx,h:b.h+dy}:{x:b.x+dx,y:b.y+dy,w:b.w,h:b.h}
+  const snapped=resize
+   ?window.xstarCardAlign?.resize(el,raw,{w:210,h:132},{margin:0})
+   :window.xstarCardAlign?.move(el,raw,{margin:0})
+  if(snapped)Object.assign(b,snapped.rect)
+  else if(resize){b.w=Math.max(210,Math.min(b.area.width-b.x,b.w+dx));b.h=Math.max(132,Math.min(b.area.height-b.y,b.h+dy))}
+  else {b.x+=dx;b.y+=dy}
+ }
  drag.next=setFrame(old,el,b);if(draft)draft=drag.next;place(drag.next)
 }
 function finishDrag(e,cancel=false){
  if(!drag||drag.pointer!==e.pointerId)return
  const {el,old,next}=drag;drag=null;document.body.classList.remove('adjusting');el.classList.remove('dragging');delete el.dataset.dragging
+ if(!draft)window.xstarCardAlign?.end(el)
  if(draft){if(cancel)draft=old;else remember(old);draw()}
  else if(!cancel&&next)desktopChange(next);else theme()
 }

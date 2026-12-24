@@ -28,6 +28,18 @@ export type SubscribeResponse={subscriptionId:number;snapshot:MonitorSnapshot;hi
 export type MonitorEvent={subscriptionId:number;snapshot:MonitorSnapshot}
 export type SensorStatus={installed:boolean;running:boolean;pawnio?:boolean;path:string;version?:string;error?:string}
 export type MonitorStatus='idle'|'connecting'|'live'|'error'
+export type MonitorCardItemKey='cpu'|'memory'|'gpu'|'network'|'disk'|'temp_cpu'|'temp_gpu'|'temp_motherboard'|'temp_memory'|'temp_storage'
+export type MonitorCardConfig=Record<MonitorCardItemKey,boolean>
+export const MONITOR_CARD_DEFAULT:MonitorCardConfig={
+ cpu:true,memory:true,gpu:true,network:true,disk:true,
+ temp_cpu:true,temp_gpu:true,temp_motherboard:true,temp_memory:true,temp_storage:true,
+}
+export const MONITOR_CARD_DATA_ITEMS:{key:MonitorCardItemKey;label:string}[]=[
+ {key:'cpu',label:'CPU'},{key:'memory',label:'内存'},{key:'gpu',label:'GPU'},{key:'network',label:'网络'},{key:'disk',label:'磁盘'},
+]
+export const MONITOR_CARD_TEMP_ITEMS:{key:MonitorCardItemKey;label:string}[]=[
+ {key:'temp_cpu',label:'CPU 温度'},{key:'temp_gpu',label:'GPU 温度'},{key:'temp_motherboard',label:'主板温度'},{key:'temp_memory',label:'内存温度'},{key:'temp_storage',label:'硬盘温度'},
+]
 
 export function fmtPct(value?:number|null,digits=0){
  return value==null||!Number.isFinite(value)?'—':`${value.toFixed(digits)}%`

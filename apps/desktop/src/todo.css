@@ -779,6 +779,38 @@ body.card-resizing{cursor:nwse-resize}
 .todo-app .import-mode small{font-size:11.5px;color:var(--muted);line-height:1.55;display:block}
 .todo-app .import-mode svg{margin-top:2px;color:var(--todo-accent, #818cf8)}
 
+/* GitHub 同步 */
+.todo-app .spinning{animation:todo-spin .9s linear infinite}
+@keyframes todo-spin{to{transform:rotate(360deg)}}
+.todo-app .btn:disabled{opacity:.5;cursor:not-allowed;transform:none;filter:none}
+.todo-app .modal.sync-modal{width:min(610px,95vw)}
+.todo-app .sync-status{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:14px;background:var(--todo-surface-1);border:1px solid var(--todo-line);margin-bottom:14px}
+.todo-app .sync-status-dot{width:9px;height:9px;border-radius:50%;background:var(--faint);flex-shrink:0;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 10%,transparent)}
+.todo-app .sync-status.on .sync-status-dot{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 20%,transparent)}
+.todo-app .sync-status-text{min-width:0;flex:1}
+.todo-app .sync-status-text b{display:block;font-size:12.5px;font-weight:600}
+.todo-app .sync-status-text small{display:block;margin-top:2px;font-size:11px;line-height:1.5;color:var(--muted);word-break:break-all}
+.todo-app .sync-status-time{font-size:10.5px;color:var(--faint);white-space:nowrap;flex-shrink:0}
+.todo-app .sync-conflict{padding:12px;border-radius:14px;background:rgba(251,191,36,.09);border:1px solid rgba(251,191,36,.28);margin-bottom:14px}
+.todo-app .sync-conflict b{display:block;font-size:12.5px;font-weight:600;color:var(--todo-warn-ink)}
+.todo-app .sync-conflict p{margin-top:4px;font-size:11.5px;line-height:1.65;color:var(--muted)}
+.todo-app .sync-conflict-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.todo-app .sync-form .field + .field{margin-top:12px}
+.todo-app .sync-form .field-row{margin-top:12px}
+.todo-app .sync-token-wrap{position:relative;display:flex;align-items:center}
+.todo-app .sync-token-wrap input{padding-right:40px}
+.todo-app .sync-token-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--muted);transition:background .15s,color .15s}
+.todo-app .sync-token-toggle:hover{background:var(--todo-surface-4);color:var(--ink)}
+.todo-app .sync-token-toggle svg{width:15px;height:15px}
+.todo-app .sync-tip{display:flex;align-items:flex-start;gap:7px;margin-top:12px;padding:9px 11px;border-radius:12px;background:var(--todo-surface-0);border:1px solid var(--todo-surface-2);font-size:11.5px;line-height:1.6;color:var(--muted)}
+.todo-app .sync-tip svg{width:14px;height:14px;margin-top:2px;color:var(--todo-accent, #818cf8);flex-shrink:0}
+.todo-app .sync-feedback{display:flex;align-items:flex-start;gap:7px;margin-top:10px;padding:9px 11px;border-radius:11px;font-size:11.5px;line-height:1.6;border:1px solid transparent;animation:panelIn .16s ease}
+.todo-app .sync-feedback svg{width:14px;height:14px;margin-top:2px;flex-shrink:0}
+.todo-app .sync-feedback.ok{color:var(--todo-ok-ink);background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.24)}
+.todo-app .sync-feedback.error{color:var(--todo-danger-ink);background:rgba(251,113,133,.09);border-color:rgba(251,113,133,.25)}
+.todo-app .sync-unsaved{font-size:11px;color:var(--todo-warn-ink);white-space:nowrap}
+.todo-app .sync-form input:disabled{opacity:.62;cursor:not-allowed}
+
 /* 日历桌面卡片 */
 .todo-app .widget-type-calendar{padding:15px 14px 12px}
 .todo-app .widget-cal-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px;flex:none;flex-wrap:wrap}

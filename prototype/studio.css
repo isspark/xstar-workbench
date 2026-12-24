@@ -1,15 +1,75 @@
-#wall{position:fixed;inset:0;overflow:hidden;z-index:-1;transition:filter .2s}#wall canvas,#wall img{position:absolute;inset:0;width:100%;height:100%}
+#wall{position:fixed;inset:0;overflow:hidden;z-index:-1;transition:filter .2s;--wall-ms:1.5s}#wall.wall-auto{--wall-ms:2.6s}#wall canvas,#wall img{position:absolute;inset:0;width:100%;height:100%}
 #wall img{background:#10121d;object-position:center}
 #wall .wall-layer{transform-origin:center;backface-visibility:hidden}
 #wall .wall-layer.is-current{z-index:2}
 #wall .wall-layer.is-leaving{z-index:1;pointer-events:none}
 #wall .wall-layer.is-pending{opacity:0;z-index:0}
-#wall .wall-layer.is-entering{animation:wall-in .82s cubic-bezier(.22,.8,.26,1) both}
-#wall .wall-layer.is-leaving{animation:wall-out .82s cubic-bezier(.4,0,.2,1) both}
-#wall.wall-auto .wall-layer.is-entering{animation-duration:1.45s}
-#wall.wall-auto .wall-layer.is-leaving{animation-duration:1.45s}
-@keyframes wall-in{from{opacity:0;transform:scale(1.045)}to{opacity:1;transform:scale(1)}}
-@keyframes wall-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.015)}}
+#wall .wall-layer.is-entering,#wall .wall-layer.is-leaving{will-change:opacity,transform,filter,clip-path}
+#wall .wall-layer.is-entering{animation:wall-fade-in var(--wall-ms) cubic-bezier(.22,.8,.26,1) both}
+#wall .wall-layer.is-leaving{animation:wall-fade-out var(--wall-ms) cubic-bezier(.4,0,.2,1) both}
+/* Random transition effects. JS picks one per switch and writes it to #wall[data-transition]. */
+#wall[data-transition='slide-left'] .wall-layer.is-entering{animation-name:wall-slide-left-in}
+#wall[data-transition='slide-left'] .wall-layer.is-leaving{animation-name:wall-slide-left-out}
+#wall[data-transition='slide-right'] .wall-layer.is-entering{animation-name:wall-slide-right-in}
+#wall[data-transition='slide-right'] .wall-layer.is-leaving{animation-name:wall-slide-right-out}
+#wall[data-transition='slide-up'] .wall-layer.is-entering{animation-name:wall-slide-up-in}
+#wall[data-transition='slide-up'] .wall-layer.is-leaving{animation-name:wall-slide-up-out}
+#wall[data-transition='slide-down'] .wall-layer.is-entering{animation-name:wall-slide-down-in}
+#wall[data-transition='slide-down'] .wall-layer.is-leaving{animation-name:wall-slide-down-out}
+#wall[data-transition='zoom-in'] .wall-layer.is-entering{animation-name:wall-zoomin-in}
+#wall[data-transition='zoom-in'] .wall-layer.is-leaving{animation-name:wall-zoomin-out}
+#wall[data-transition='zoom-out'] .wall-layer.is-entering{animation-name:wall-zoomout-in}
+#wall[data-transition='zoom-out'] .wall-layer.is-leaving{animation-name:wall-zoomout-out}
+#wall[data-transition='blur'] .wall-layer.is-entering{animation-name:wall-blur-in}
+#wall[data-transition='blur'] .wall-layer.is-leaving{animation-name:wall-blur-out}
+#wall[data-transition='iris'] .wall-layer.is-entering{animation-name:wall-iris-in}
+#wall[data-transition='iris'] .wall-layer.is-leaving{animation-name:wall-under}
+#wall[data-transition='wipe-right'] .wall-layer.is-entering{animation-name:wall-wipe-right-in}
+#wall[data-transition='wipe-right'] .wall-layer.is-leaving{animation-name:wall-under}
+#wall[data-transition='wipe-up'] .wall-layer.is-entering{animation-name:wall-wipe-up-in}
+#wall[data-transition='wipe-up'] .wall-layer.is-leaving{animation-name:wall-under}
+#wall[data-transition='diagonal'] .wall-layer.is-entering{animation-name:wall-diagonal-in}
+#wall[data-transition='diagonal'] .wall-layer.is-leaving{animation-name:wall-under}
+#wall[data-transition='split'] .wall-layer.is-entering{animation-name:wall-split-in}
+#wall[data-transition='split'] .wall-layer.is-leaving{animation-name:wall-under}
+#wall[data-transition='flip'] .wall-layer.is-entering{animation-name:wall-flip-in}
+#wall[data-transition='flip'] .wall-layer.is-leaving{animation-name:wall-flip-out}
+#wall[data-transition='spin'] .wall-layer.is-entering{animation-name:wall-spin-in}
+#wall[data-transition='spin'] .wall-layer.is-leaving{animation-name:wall-spin-out}
+#wall[data-transition='flash'] .wall-layer.is-entering{animation-name:wall-flash-in}
+#wall[data-transition='flash'] .wall-layer.is-leaving{animation-name:wall-flash-out}
+#wall[data-transition='drift'] .wall-layer.is-entering{animation-name:wall-drift-in}
+#wall[data-transition='drift'] .wall-layer.is-leaving{animation-name:wall-drift-out}
+@keyframes wall-fade-in{from{opacity:0;transform:scale(1.05)}to{opacity:1;transform:scale(1)}}
+@keyframes wall-fade-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.015)}}
+@keyframes wall-slide-left-in{from{opacity:0;transform:translate3d(9%,0,0) scale(1.04)}to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+@keyframes wall-slide-left-out{from{opacity:1;transform:translate3d(0,0,0) scale(1.02)}to{opacity:0;transform:translate3d(-7%,0,0) scale(1.02)}}
+@keyframes wall-slide-right-in{from{opacity:0;transform:translate3d(-9%,0,0) scale(1.04)}to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+@keyframes wall-slide-right-out{from{opacity:1;transform:translate3d(0,0,0) scale(1.02)}to{opacity:0;transform:translate3d(7%,0,0) scale(1.02)}}
+@keyframes wall-slide-up-in{from{opacity:0;transform:translate3d(0,9%,0) scale(1.04)}to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+@keyframes wall-slide-up-out{from{opacity:1;transform:translate3d(0,0,0) scale(1.02)}to{opacity:0;transform:translate3d(0,-7%,0) scale(1.02)}}
+@keyframes wall-slide-down-in{from{opacity:0;transform:translate3d(0,-9%,0) scale(1.04)}to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+@keyframes wall-slide-down-out{from{opacity:1;transform:translate3d(0,0,0) scale(1.02)}to{opacity:0;transform:translate3d(0,7%,0) scale(1.02)}}
+@keyframes wall-zoomin-in{from{opacity:0;transform:scale(1.38)}to{opacity:1;transform:scale(1)}}
+@keyframes wall-zoomin-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(.86)}}
+@keyframes wall-zoomout-in{from{opacity:0;transform:scale(.78)}to{opacity:1;transform:scale(1)}}
+@keyframes wall-zoomout-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.3)}}
+@keyframes wall-blur-in{from{opacity:0;filter:blur(22px) saturate(1.3);transform:scale(1.08)}to{opacity:1;filter:blur(0) saturate(1);transform:scale(1)}}
+@keyframes wall-blur-out{from{opacity:1;filter:blur(0) saturate(1)}to{opacity:0;filter:blur(16px) saturate(1.2);transform:scale(.97)}}
+@keyframes wall-iris-in{from{clip-path:circle(0% at 50% 50%);transform:scale(1.12)}to{clip-path:circle(150% at 50% 50%);transform:scale(1)}}
+@keyframes wall-wipe-right-in{from{clip-path:inset(0 100% 0 0);transform:scale(1.04)}to{clip-path:inset(0 0 0 0);transform:scale(1)}}
+@keyframes wall-wipe-up-in{from{clip-path:inset(100% 0 0 0);transform:scale(1.04)}to{clip-path:inset(0 0 0 0);transform:scale(1)}}
+@keyframes wall-diagonal-in{from{clip-path:polygon(0 0,0 0,0 100%,0 100%);transform:scale(1.06)}to{clip-path:polygon(0 0,150% 0,100% 100%,0 100%);transform:scale(1)}}
+@keyframes wall-split-in{from{clip-path:inset(0 50% 0 50%);transform:scale(1.06)}to{clip-path:inset(0 0 0 0);transform:scale(1)}}
+@keyframes wall-under{from{transform:scale(1)}to{transform:scale(1.08)}}
+@keyframes wall-flip-in{from{opacity:0;transform:perspective(1600px) rotateY(-14deg) translate3d(8%,0,0) scale(1.08)}to{opacity:1;transform:perspective(1600px) rotateY(0) translate3d(0,0,0) scale(1)}}
+@keyframes wall-flip-out{from{opacity:1;transform:perspective(1600px) rotateY(0) scale(1.04)}to{opacity:0;transform:perspective(1600px) rotateY(14deg) translate3d(-8%,0,0) scale(1.08)}}
+@keyframes wall-spin-in{from{opacity:0;transform:rotate(-5deg) scale(1.22)}to{opacity:1;transform:rotate(0) scale(1)}}
+@keyframes wall-spin-out{from{opacity:1;transform:rotate(0) scale(1)}to{opacity:0;transform:rotate(4deg) scale(.86)}}
+@keyframes wall-flash-in{from{opacity:0;filter:brightness(1.9) saturate(1.35);transform:scale(1.05)}to{opacity:1;filter:brightness(1) saturate(1);transform:scale(1)}}
+@keyframes wall-flash-out{from{opacity:1;filter:brightness(1)}to{opacity:0;filter:brightness(1.4);transform:scale(1.03)}}
+@keyframes wall-drift-in{from{opacity:0;transform:scale(1.16) translate3d(2%,1%,0)}to{opacity:1;transform:scale(1) translate3d(0,0,0)}}
+@keyframes wall-drift-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.08) translate3d(-1.5%,-1%,0)}}
 #motion{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden;opacity:0;transition:opacity .6s ease}
 #motion[data-active='1']{opacity:1}
 #motion canvas{position:absolute;inset:0;width:100%;height:100%;display:block;transform-origin:center}
@@ -26,7 +86,7 @@
 [data-style='6'] #desk h3{background:#080a11ab;padding-left:9px;border-radius:6px}
 [data-style='7'] #desk section{background:linear-gradient(var(--accent),var(--accent)) top left/34px 3px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/34px 3px no-repeat,repeating-linear-gradient(0deg,#6bedff08 0 1px,transparent 1px 4px),var(--panel)}
 [data-style='7'] #desk time{color:var(--accent);text-shadow:0 0 24px var(--accent)}
-[data-font='1'] #desk,[data-font='1'] time{font-family:Consolas,monospace}[data-font='2'] #desk,[data-font='2'] time{font-family:Georgia,SimSun,serif}
+[data-font='1'] #desk,[data-font='1'] #desk time{font-family:Consolas,monospace}[data-font='2'] #desk,[data-font='2'] #desk time{font-family:Georgia,SimSun,serif}
 [data-icons='1'] .app{filter:grayscale(1)}[data-icons='2'] .app{border-radius:50%;padding:calc(var(--icon-size,var(--size,37px)) * .135);background:white}[data-icons='3'] .app{border-radius:0;padding:calc(var(--icon-size,var(--size,37px)) * .135);background:white}[data-icons='4'] .app{border-radius:var(--icon-radius,24%);padding:calc(var(--icon-size,var(--size,37px)) * .135);background:white}
 /* Round the artwork itself, not just the tile around it. This clips square
    bitmap/SVG icons to the same corner radius on both the desktop and the Dock. */
@@ -49,8 +109,8 @@
 [data-icons='5'][data-icon-bg='2'] .app::before{background:linear-gradient(135deg,#ffffffc2,#ffffff6b);border:1px solid #ffffffa6;box-shadow:inset 0 1px 0 #ffffffc2;backdrop-filter:blur(8px) saturate(150%)}
 [data-icons='5'][data-icon-bg='3'] .app::before{background:linear-gradient(155deg,#ffffff24,#ffffff08);border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff1a}
 [data-icons='5'][data-icon-bg='4'] .app::before{background:color-mix(in srgb,var(--icon-bg-color,#fff) 28%,#fff)}.a5 svg{color:#acb7f6}
-[data-dock='1'] footer{top:16px;bottom:auto}[data-dock='1'] #desk main{margin-top:98px}
-body:is([data-dock='2'],[data-dock='3']) footer{flex-direction:column;left:12px;top:50%;transform:translateY(-50%);bottom:auto;max-height:calc(100% - 32px);padding:10px;gap:5px}
+[data-dock='1'] #desk footer{top:16px;bottom:auto}[data-dock='1'] #desk main{margin-top:98px}
+body:is([data-dock='2'],[data-dock='3']) #desk footer{flex-direction:column;left:12px;top:50%;transform:translateY(-50%);bottom:auto;max-height:calc(100% - 32px);padding:10px;gap:5px}
 #desk footer{overflow:visible;gap:5px;z-index:3}
 footer button,footer em{flex:none}footer>button{width:38px;height:38px}footer>button svg{width:22px;height:22px}
 footer .launcher{width:44px;height:44px}footer .logo{width:36px;height:36px;transition:transform .2s}footer .launcher:hover .logo{transform:scale(1.1)}
@@ -68,11 +128,11 @@ footer .launcher{width:44px;height:44px}footer .logo{width:36px;height:36px;tran
 .launch-tools svg{color:var(--accent)}
 @media(max-width:380px){.launch-apps{grid-template-columns:repeat(3,1fr)}.launch-tools button{flex-direction:column}}
 #desk main{min-height:calc(100svh - 104px)}
-@media(max-width:620px){#desk footer{gap:1px;padding:6px}footer>button{width:32px}footer em{margin:0 2px}.pinned{gap:2px}}
-body[data-dock='3'] footer{left:auto;right:12px}body[data-dock='2'] main{margin-left:95px}body[data-dock='3'] main{margin-right:95px}
+@media(max-width:620px){#desk footer{gap:1px;padding:6px}#desk footer>button{width:32px}#desk footer em{margin:0 2px}.pinned{gap:2px}}
+body[data-dock='3'] #desk footer{left:auto;right:12px}body[data-dock='2'] #desk main{margin-left:95px}body[data-dock='3'] #desk main{margin-right:95px}
 body:is([data-dock='2'],[data-dock='3']) em{width:32px;height:1px}
 body[data-layout='3'] #desk main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-content:center;align-items:stretch}
-[data-layout='3'] #desk :is(.left,.right){display:contents}[data-layout='3'] #desk #clock{grid-area:1/1/3/2;align-self:center;margin:0}[data-layout='3'] time{font-size:8vw}
+[data-layout='3'] #desk :is(.left,.right){display:contents}[data-layout='3'] #desk #clock{grid-area:1/1/3/2;align-self:center;margin:0}[data-layout='3'] #desk time{font-size:8vw}
 body[data-layout='4'] #desk main{display:block;position:relative;height:calc(100svh - 104px);min-height:520px;margin-inline:3%;padding:0}
 body[data-layout='4'][data-dock='2'] #desk main{margin-left:108px}body[data-layout='4'][data-dock='3'] #desk main{margin-right:108px}
 [data-layout='4'] #desk :is(.left,.right){display:contents}[data-layout='4'] #desk [data-index]{position:absolute;margin:0;width:clamp(240px,21vw,330px)}[data-layout='4'] #desk #clock{width:max-content}

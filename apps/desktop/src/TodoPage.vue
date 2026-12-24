@@ -2,7 +2,7 @@
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {
   CalendarDays, Check, ChevronLeft, ChevronRight, Columns3, Download, Flag, GripVertical,
-  Inbox, Info, LayoutGrid, ListTodo, Pencil, Plus, Search, Settings2, SquareCheck, Upload,
+  Inbox, Info, LayoutGrid, ListTodo, Pencil, Plus, RefreshCw, Search, Settings2, SquareCheck, Upload,
 } from 'lucide-vue-next'
 import TodoModals from './TodoModals.vue'
 import TodoSelect from './TodoSelect.vue'
@@ -18,7 +18,7 @@ const {
   data, ui, loaded, loadTodo, computeStats, projectById, statusOf, isTaskDone,
   columnTasks, dueInfo, priorityLabel: prioLabel, openTaskEditor, toggleTask, openCardManager,
   openProjectManager, importTodos, exportTodos, quickAdd, setTodoView, setTodoFilter, moveTask,
-  setTaskDue, manageProjectId,
+  setTaskDue, manageProjectId, sync: todoSync, loadSyncConfig, openSyncSettings, syncTodoNow,
 } = todo
 
 const viewRoot = ref<HTMLElement | null>(null)
@@ -39,6 +39,7 @@ const searchText = computed(() => ui.search.trim())
 onMounted(() => {
   document.addEventListener('dragend', cleanupDrag)
   void loadTodo(true).catch(error => toast(`待办加载失败：${String(error)}`))
+  void loadSyncConfig().catch(() => { /* 同步设置未配置时保持默认状态 */ })
 })
 onUnmounted(() => {
   document.removeEventListener('dragend', cleanupDrag)
@@ -69,6 +70,14 @@ function taskDue(task: TodoTask, done: boolean) {
 }
 function openProjectSettings() {
   openProjectManager(ui.filter !== 'all' ? ui.filter : (manageProjectId.value || 'inbox'))
+}
+function onSyncClick() {
+  if (!todoSync.config.configured) {
+    void openSyncSettings()
+    toast('请先完成 GitHub 同步设置')
+    return
+  }
+  void syncTodoNow()
 }
 function onQuickAdd() {
   if (!quickAdd(quickTitle.value, quickProjectId.value)) return
@@ -276,6 +285,7 @@ function onUndatedDrop(event: DragEvent) {
           </div>
         </div>
         <div class="page-actions">
+          <button type="button" class="btn ghost" :disabled="todoSync.busy" title="通过 GitHub 上的 JSON 文件同步项目与任务" @click="onSyncClick"><RefreshCw :class="{spinning: todoSync.busy}"/><span>{{ todoSync.busy ? '同步中…' : 'GitHub 同步' }}</span></button>
           <button type="button" class="btn ghost" title="从 JSON 文件导入项目、状态和任务" @click="importTodos"><Upload/><span>导入</span></button>
           <button type="button" class="btn ghost" title="导出全部待办数据为 JSON" @click="exportTodos"><Download/><span>导出</span></button>
           <button type="button" class="btn ghost" title="管理桌面上的待办卡片：列表或项目泳道，可添加任意多张" @click="openCardManager()"><LayoutGrid/><span>桌面卡片</span></button>

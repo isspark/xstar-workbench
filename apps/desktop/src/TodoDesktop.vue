@@ -49,11 +49,32 @@ function onWindowResize() {
 /* ============================================================
  * 桌面卡片：自由拖动 / 调整大小 / 置顶
  * ============================================================ */
-type DragState = {cardId: string; el: HTMLElement; pointerId: number; px: number; py: number; x: number; y: number}
-type ResizeState = {cardId: string; el: HTMLElement; pointerId: number; px: number; py: number; w: number; h: number}
+type SnapRect = {x: number; y: number; w: number; h: number}
+type CardAlignApi = {
+  begin(el: Element): void
+  end(el?: Element): void
+  move(el: Element, rect: SnapRect, options?: {margin?: number; threshold?: number}): {rect: SnapRect}
+  resize(el: Element, rect: SnapRect, min: {w: number; h: number}, options?: {margin?: number; threshold?: number}): {rect: SnapRect}
+}
+const cardAlign = (window as unknown as {xstarCardAlign: CardAlignApi}).xstarCardAlign
+
+type DragState = {
+  cardId: string; el: HTMLElement; pointerId: number; px: number; py: number;
+  x: number; y: number; w: number; h: number;
+}
+type ResizeState = {
+  cardId: string; el: HTMLElement; pointerId: number; px: number; py: number;
+  w: number; h: number; minW: number; minH: number;
+}
 let cardDrag: DragState | null = null
 let cardResize: ResizeState | null = null
 
+function snapRect(card: TodoWidget): SnapRect {
+  return {
+    x: Math.round(Number(card.x) || 0), y: Math.round(Number(card.y) || 0),
+    w: Math.round(Number(card.w) || 0), h: Math.round(Number(card.h) || 0),
+  }
+}
 function cardStyle(card: TodoWidget) {
   return {
     left: `${Math.round(Number(card.x) || 0)}px`,
@@ -80,11 +101,13 @@ function onCardPointerDown(event: PointerEvent, card: TodoWidget) {
 }
 function startCardDrag(event: PointerEvent, card: TodoWidget, el: HTMLElement) {
   event.preventDefault()
+  const rect = snapRect(card)
   cardDrag = {
     cardId: card.id, el, pointerId: event.pointerId,
     px: event.clientX, py: event.clientY,
-    x: Number(card.x) || 0, y: Number(card.y) || 0,
+    ...rect,
   }
+  cardAlign.begin(el)
   draggingId.value = card.id
   document.body.classList.add('card-dragging')
   window.addEventListener('pointermove', onCardPointerMove)
@@ -95,15 +118,18 @@ function onCardPointerMove(event: PointerEvent) {
   if (!cardDrag || event.pointerId !== cardDrag.pointerId) return
   const card = widgetById(cardDrag.cardId)
   if (!card) return
-  const maxX = Math.max(8, window.innerWidth - (Number(card.w) || 0) - 8)
-  const maxY = Math.max(8, window.innerHeight - (Number(card.h) || 0) - 8)
-  const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), Math.max(min, max))
-  card.x = Math.round(clamp(cardDrag.x + event.clientX - cardDrag.px, 8, maxX))
-  card.y = Math.round(clamp(cardDrag.y + event.clientY - cardDrag.py, 8, maxY))
+  const next = cardAlign.move(cardDrag.el, {
+    x: cardDrag.x + event.clientX - cardDrag.px,
+    y: cardDrag.y + event.clientY - cardDrag.py,
+    w: cardDrag.w, h: cardDrag.h,
+  })
+  card.x = next.rect.x
+  card.y = next.rect.y
 }
 function endCardDrag(event: PointerEvent) {
   if (!cardDrag || event.pointerId !== cardDrag.pointerId) return
   cardDrag.el.classList.remove('is-dragging')
+  cardAlign.end(cardDrag.el)
   cardDrag = null
   draggingId.value = null
   document.body.classList.remove('card-dragging')
@@ -115,11 +141,14 @@ function endCardDrag(event: PointerEvent) {
 function startCardResize(event: PointerEvent, card: TodoWidget, el: HTMLElement) {
   event.preventDefault()
   event.stopPropagation()
+  const min = CARD_MIN_SIZE[card.type] || CARD_MIN_SIZE.list
+  const rect = snapRect(card)
   cardResize = {
     cardId: card.id, el, pointerId: event.pointerId,
     px: event.clientX, py: event.clientY,
-    w: Number(card.w) || 0, h: Number(card.h) || 0,
+    w: rect.w, h: rect.h, minW: min.w, minH: min.h,
   }
+  cardAlign.begin(el)
   resizingId.value = card.id
   document.body.classList.add('card-resizing')
   window.addEventListener('pointermove', onCardResizeMove)
@@ -130,16 +159,18 @@ function onCardResizeMove(event: PointerEvent) {
   if (!cardResize || event.pointerId !== cardResize.pointerId) return
   const card = widgetById(cardResize.cardId)
   if (!card) return
-  const min = CARD_MIN_SIZE[card.type] || CARD_MIN_SIZE.list
-  const maxW = Math.max(min.w, window.innerWidth - (Number(card.x) || 0) - 8)
-  const maxH = Math.max(min.h, window.innerHeight - (Number(card.y) || 0) - 8)
-  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi))
-  card.w = Math.round(clamp(cardResize.w + event.clientX - cardResize.px, min.w, maxW))
-  card.h = Math.round(clamp(cardResize.h + event.clientY - cardResize.py, min.h, maxH))
+  const next = cardAlign.resize(cardResize.el, {
+    x: Number(card.x) || 0, y: Number(card.y) || 0,
+    w: cardResize.w + event.clientX - cardResize.px,
+    h: cardResize.h + event.clientY - cardResize.py,
+  }, {w: cardResize.minW, h: cardResize.minH})
+  card.w = next.rect.w
+  card.h = next.rect.h
 }
 function endCardResize(event: PointerEvent) {
   if (!cardResize || event.pointerId !== cardResize.pointerId) return
   cardResize.el.classList.remove('is-resizing')
+  cardAlign.end(cardResize.el)
   cardResize = null
   resizingId.value = null
   document.body.classList.remove('card-resizing')
@@ -368,6 +399,7 @@ function endCardDragCleanup() {
     cardResize.el.classList.remove('is-resizing')
     cardResize = null
   }
+  cardAlign.end()
   window.removeEventListener('pointermove', onCardPointerMove)
   window.removeEventListener('pointerup', endCardDrag)
   window.removeEventListener('pointercancel', endCardDrag)
@@ -401,7 +433,7 @@ function endCardDragCleanup() {
           @contextmenu.prevent.stop="emit('cardMenu', {id: card.id, title: describeWidget(card).title, x: $event.clientX, y: $event.clientY})"
         >
           <template v-if="card.type === 'list'">
-            <header class="widget-head" title="按住标题栏拖动卡片">
+            <header class="widget-head" title="按住标题栏拖动卡片，靠近其他卡片时自动对齐">
               <div class="widget-title">
                 <span class="icon-badge"><SquareCheck/></span>
                 <h3>待办事项</h3>
@@ -438,7 +470,7 @@ function endCardDragCleanup() {
           </template>
 
           <template v-else-if="card.type === 'board'">
-            <header class="widget-head" title="按住标题栏拖动卡片">
+            <header class="widget-head" title="按住标题栏拖动卡片，靠近其他卡片时自动对齐">
               <div class="widget-title">
                 <span class="icon-badge board"><Columns3/></span>
                 <h3>{{ projectById(card.projectId)?.name }}</h3>
@@ -497,7 +529,7 @@ function endCardDragCleanup() {
           </template>
 
           <template v-else>
-            <header class="widget-head" title="按住标题栏拖动卡片">
+            <header class="widget-head" title="按住标题栏拖动卡片，靠近其他卡片时自动对齐">
               <div class="widget-title">
                 <span class="icon-badge board"><CalendarDays/></span>
                 <h3>待办日历</h3>

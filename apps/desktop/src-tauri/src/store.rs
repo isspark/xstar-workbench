@@ -56,10 +56,35 @@ pub fn validate_cards(cards:&[AppCard])->R {
  }
  Ok(())
 }
+#[derive(Clone,Serialize,Deserialize,PartialEq)]
+#[serde(default)]
+pub struct MonitorCardConfig{
+ pub cpu:bool,pub memory:bool,pub gpu:bool,pub network:bool,pub disk:bool,
+ pub temp_cpu:bool,pub temp_gpu:bool,pub temp_motherboard:bool,pub temp_memory:bool,pub temp_storage:bool,
+}
+impl Default for MonitorCardConfig{
+ fn default()->Self{
+  Self{cpu:true,memory:true,gpu:true,network:true,disk:true,temp_cpu:true,temp_gpu:true,temp_motherboard:true,temp_memory:true,temp_storage:true}
+ }
+}
+impl MonitorCardConfig{
+ pub fn set(&mut self,key:&str,enabled:bool)->R{
+  match key{
+   "cpu"=>self.cpu=enabled,"memory"=>self.memory=enabled,"gpu"=>self.gpu=enabled,
+   "network"=>self.network=enabled,"disk"=>self.disk=enabled,
+   "temp_cpu"=>self.temp_cpu=enabled,"temp_gpu"=>self.temp_gpu=enabled,
+   "temp_motherboard"=>self.temp_motherboard=enabled,"temp_memory"=>self.temp_memory=enabled,
+   "temp_storage"=>self.temp_storage=enabled,
+   _=>return Err("未知的卡片展示项".into()),
+  }
+  Ok(())
+ }
+}
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Config{
   pub enabled:BTreeMap<String,bool>,pub hidden:Vec<String>,#[serde(default)] pub hidden_cards:Vec<String>,pub locked:bool,pub positions:BTreeMap<String,(String,f64,f64)>,pub interval:u64,
+  #[serde(default)] pub monitor_card:MonitorCardConfig,
   pub apps:Vec<String>,pub pins:Vec<String>,pub groups:BTreeMap<String,String>,pub projects:Vec<String>,pub tools:BTreeMap<String,String>,pub recent:Vec<(String,String)>,pub theme:Value,
   #[serde(default)] pub dock_always_on_top:bool,
   /// Win+D keeps the XStar desktop and Dock in place instead of revealing the
@@ -121,7 +146,7 @@ impl Config {
   "install"=>{if self.enabled.contains_key(id)&&!self.blocked.iter().any(|x|x==id){return Err("已安装相同版本".into())}if id=="apps"{self.init_cards()}self.blocked.retain(|v|v!=id);self.hidden_cards.retain(|v|v!=id);self.enabled.insert(id.into(),true);},
  "enable"|"disable"=>{self.enabled.insert(id.into(),op=="enable");},
  "remove"=>{self.enabled.remove(id);self.blocked.retain(|v|v!=id);self.hidden.retain(|v|v!=id);self.hidden_cards.retain(|v|v!=id);self.positions.remove(id);
-    match id{"monitor"=>self.interval=2,"dock"=>self.pins.clear(),"apps"=>{self.groups.clear();self.app_groups=None;self.cards=None},"ai"=>{self.projects.clear();self.recent.clear()},"fnmusic"=>{},_=>{self.tools.remove(id);self.recent.retain(|(_,t)|t!=id)}}},
+    match id{"monitor"=>{self.interval=2;self.monitor_card=MonitorCardConfig::default()},"dock"=>self.pins.clear(),"apps"=>{self.groups.clear();self.app_groups=None;self.cards=None},"ai"=>{self.projects.clear();self.recent.clear()},"fnmusic"=>{},_=>{self.tools.remove(id);self.recent.retain(|(_,t)|t!=id)}}},
  _=>return Err("不支持的操作".into())} Ok(())
  }
 }
@@ -198,7 +223,7 @@ impl Store{
  // WAL + NORMAL keeps writes fast while still being crash-safe for this app.
  let _=db.busy_timeout(Duration::from_secs(3));
  let _=db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;");
-  db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS pomodoro(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS fnmusic_settings(id INTEGER PRIMARY KEY CHECK(id=1),address TEXT NOT NULL,username TEXT NOT NULL,password TEXT NOT NULL DEFAULT '',token TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS fnmusic_tracks(guid TEXT PRIMARY KEY,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,quality TEXT NOT NULL,duration_ms INTEGER NOT NULL DEFAULT 0,cover_id TEXT);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
+  db.execute_batch("CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,body BLOB NOT NULL);CREATE TABLE IF NOT EXISTS startup(attempts INTEGER);CREATE TABLE IF NOT EXISTS todo(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS todo_sync(id INTEGER PRIMARY KEY CHECK(id=1),token TEXT NOT NULL DEFAULT '',repo TEXT NOT NULL DEFAULT '',branch TEXT NOT NULL DEFAULT 'main',path TEXT NOT NULL DEFAULT 'xstar-todos.json',last_sha TEXT NOT NULL DEFAULT '',last_local_hash TEXT NOT NULL DEFAULT '',last_sync_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS pomodoro(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS fnmusic_settings(id INTEGER PRIMARY KEY CHECK(id=1),address TEXT NOT NULL,username TEXT NOT NULL,password TEXT NOT NULL DEFAULT '',token TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS fnmusic_tracks(guid TEXT PRIMARY KEY,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,quality TEXT NOT NULL,duration_ms INTEGER NOT NULL DEFAULT 0,cover_id TEXT);INSERT INTO startup SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM startup);").map_err(|_|"数据库初始化失败")?;
  let failures:i32=db.query_row("SELECT attempts FROM startup",[],|r|r.get(0)).map_err(|_|"启动记录损坏")?;
  db.execute("UPDATE startup SET attempts=attempts+1",[]).map_err(|_|"无法写入启动记录")?;
  use rusqlite::OptionalExtension;
@@ -258,7 +283,7 @@ impl Store{
   Some((id,"install"))=>{tx.execute("INSERT OR REPLACE INTO packages VALUES(?,?)",rusqlite::params![id,package(id)?]).map_err(|_|err)?;},
   Some((id,"remove"))=>{
    tx.execute("DELETE FROM packages WHERE id=?",[id]).map_err(|_|err)?;
-   if id=="todo"{tx.execute("DELETE FROM todo",[]).map_err(|_|err)?;}
+   if id=="todo"{tx.execute("DELETE FROM todo",[]).map_err(|_|err)?;tx.execute("DELETE FROM todo_sync",[]).map_err(|_|err)?;}
     if id=="pomodoro"{tx.execute("DELETE FROM pomodoro",[]).map_err(|_|err)?;}
     if id=="fnmusic"{tx.execute("DELETE FROM fnmusic_settings",[]).map_err(|_|err)?;tx.execute("DELETE FROM fnmusic_tracks",[]).map_err(|_|err)?;}
   },_=>()}

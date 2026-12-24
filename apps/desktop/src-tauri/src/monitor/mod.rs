@@ -5,7 +5,7 @@ mod temperature;
 mod windows;
 
 use crate::monitor::types::*;
-use crate::store::{Host,R};
+use crate::store::{Host,MonitorCardConfig,R};
 use std::sync::mpsc;
 use std::time::{Duration,Instant};
 use tauri::{Emitter,Manager,State};
@@ -382,6 +382,17 @@ pub fn set_monitor_interval(host:State<'_,Host>,interval:u64)->R<u64>{
  next.interval=interval;
  s.commit(next,None)?;
  Ok(interval)
+}
+
+#[tauri::command]
+pub fn set_monitor_card_item(host:State<'_,Host>,key:String,enabled:bool)->R<MonitorCardConfig>{
+ let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+ if !s.cfg.enabled.contains_key("monitor"){return Err("系统资源插件尚未安装".into())}
+ let mut next=s.cfg.clone();
+ next.monitor_card.set(&key,enabled)?;
+ let saved=next.monitor_card.clone();
+ s.commit(next,None)?;
+ Ok(saved)
 }
 
 #[cfg(test)]

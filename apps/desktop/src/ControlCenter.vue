@@ -3,6 +3,7 @@ import {computed,onMounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,FolderOpen,FolderPlus,Hexagon,Image as ImageIcon,ImagePlus,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
 import type {DesktopMode} from './resident'
+import {MONITOR_CARD_DATA_ITEMS,MONITOR_CARD_TEMP_ITEMS,type MonitorCardConfig,type MonitorCardItemKey} from './monitor'
 import TrayPanel from './TrayPanel.vue'
 
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
@@ -10,12 +11,12 @@ type WallpaperItem={id:string;name:string;src:string;path:string;missing:boolean
 type WallpaperFolder={id:string;name:string;path:string;missing:boolean;items:WallpaperItem[]}
 type WallpaperLibrary={singles:WallpaperItem[];folders:WallpaperFolder[]}
 const props=defineProps<{
-  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;interval:number;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
+  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;interval:number;monitorCard:MonitorCardConfig;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
   keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean;initialTab?:string
 }>()
 const emit=defineEmits<{
   plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[];winDAppDesktop:[];hideNativeTaskbar:[]
-   system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group'|'metrics',index?:string];interval:[seconds:number];exitSafe:[]
+   system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group'|'metrics',index?:string];interval:[seconds:number];monitorCardItem:[key:MonitorCardItemKey,enabled:boolean];exitSafe:[]
 }>()
 const categories={desktop:['桌面与外观',Monitor],wallpapers:['壁纸管理',ImageIcon],dock:['Dock 与任务栏',PanelBottom],monitor:['资源监控',Activity],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
 const initialTab=props.safe?'system':(props.initialTab&&props.initialTab in categories?props.initialTab as keyof typeof categories:'desktop')
@@ -258,6 +259,15 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
           </button>
         </div>
         <p>刷新越快，曲线越细腻；后台只会在桌面卡片或资源详情页正在显示时采样，隐藏后自动停止。</p>
+        <div class="pref-label">卡片展示项</div>
+        <div class="pref-box monitor-card-items" role="group" aria-label="桌面系统资源卡片展示项">
+          <button v-for="item in MONITOR_CARD_DATA_ITEMS" :key="item.key" type="button" role="switch" :aria-checked="monitorCard[item.key]" @click="emit('monitorCardItem',item.key,!monitorCard[item.key])">{{item.label}}<i class="switch-track"/></button>
+        </div>
+        <div class="pref-label">温度展示项</div>
+        <div class="pref-box monitor-card-items" role="group" aria-label="桌面系统资源卡片温度展示项">
+          <button v-for="item in MONITOR_CARD_TEMP_ITEMS" :key="item.key" type="button" role="switch" :aria-checked="monitorCard[item.key]" @click="emit('monitorCardItem',item.key,!monitorCard[item.key])">{{item.label}}<i class="switch-track"/></button>
+        </div>
+        <p>选择桌面系统资源卡片中显示的项目。主板、内存和硬盘温度需要安装温度组件后才会显示读数。</p>
         <div class="pref-label">传感器与温度</div>
         <div class="pref-box">
           <button type="button" @click="emit('page','metrics')"><Activity/>打开系统资源与温度组件<ChevronRight/></button>

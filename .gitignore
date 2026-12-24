@@ -4,3 +4,4 @@ dist/
 gen/schemas/
 .tools/
 *.log
+release/

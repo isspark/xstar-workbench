@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {
-  CalendarDays, ChevronDown, ChevronUp, Columns3, FolderPlus, Info, LayoutGrid, ListTodo, Plus,
-  RotateCcw, Settings2, Trash2, Upload, X,
+  AlertCircle, CalendarDays, Check, ChevronDown, ChevronUp, Cloud, Columns3, Download, Eye,
+  EyeOff, FolderPlus, Info, LayoutGrid, ListTodo, Plus, RefreshCw, RotateCcw, Settings2, Trash2,
+  Upload, X,
 } from 'lucide-vue-next'
 import TodoDatePicker from './TodoDatePicker.vue'
 import TodoSelect from './TodoSelect.vue'
 import {PRIORITIES, useTodo, type TodoPriority} from './todo'
+
+declare function toast(message: string): void
 
 const todo = useTodo()
 const {
@@ -15,10 +18,24 @@ const {
   addStatus, moveStatus, renameStatus, setStatusColor, setDoneStatus, deleteStatus, deleteProject,
   closeModal, saveTask, deleteTask, syncDraftStatus, describeWidget, selectManageCard,
   addCardFromPage, setCardType, setCardProject, setCardRange, resetCardLayout, deleteCard, resolveConfirm, applyImport,
+  sync: todoSync, syncConflict, saveSyncSettings, testSyncConnection, syncTodoNow, uploadTodoLocal, downloadTodoRemote,
 } = todo
 
 const rootEl = ref<HTMLElement | null>(null)
 const newProjectName = ref('')
+const syncToken = ref('')
+const syncRepo = ref('')
+const syncBranch = ref('main')
+const syncPath = ref('xstar-todos.json')
+const syncTokenVisible = ref(false)
+const syncFormFeedback = ref<{kind: 'ok' | 'error'; text: string} | null>(null)
+const syncHasUnsaved = computed(() => {
+  const config = todoSync.config
+  return !!syncToken.value.trim()
+    || syncRepo.value.trim() !== config.repo
+    || (syncBranch.value.trim() || 'main') !== (config.branch || 'main')
+    || (syncPath.value.trim() || 'xstar-todos.json') !== (config.path || 'xstar-todos.json')
+})
 const priorityEntries = Object.entries(PRIORITIES) as Array<[TodoPriority, {label: string}]>
 
 const draftProject = computed(() => {
@@ -120,6 +137,71 @@ function onCardProjectChange(value: string) {
   setCardProject(value)
 }
 
+/* GitHub 同步 */
+function formatSyncTime(seconds: number) {
+  if (!seconds) return '尚未同步'
+  const date = new Date(seconds * 1000)
+  if (Number.isNaN(date.getTime())) return '尚未同步'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `上次同步 ${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+function formatExportedAt(value?: string) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `云端文件时间 ${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+async function onSaveSync() {
+  if (todoSync.saving || todoSync.busy) return
+  syncFormFeedback.value = null
+  try {
+    const saved = await saveSyncSettings(syncToken.value, syncRepo.value, syncBranch.value, syncPath.value)
+    syncRepo.value = saved.repo
+    syncBranch.value = saved.branch
+    syncPath.value = saved.path
+    syncToken.value = ''
+    syncFormFeedback.value = {kind: 'ok', text: '同步设置已保存，可以开始同步了'}
+    toast('GitHub 同步设置已保存')
+  } catch (error) {
+    syncFormFeedback.value = {kind: 'error', text: String(error)}
+  }
+}
+async function onTestSync() {
+  if (todoSync.testing || todoSync.busy || todoSync.saving) return
+  todoSync.testing = true
+  syncFormFeedback.value = null
+  try {
+    const message = await testSyncConnection(syncToken.value, syncRepo.value, syncBranch.value, syncPath.value)
+    syncFormFeedback.value = {kind: 'ok', text: message}
+    toast(message)
+  } catch (error) {
+    syncFormFeedback.value = {kind: 'error', text: String(error)}
+  } finally {
+    todoSync.testing = false
+  }
+}
+async function onSyncNow() {
+  if (todoSync.busy || todoSync.saving) return
+  if (!todoSync.config.configured) {
+    syncFormFeedback.value = {kind: 'error', text: '请先保存 GitHub 同步设置'}
+    return
+  }
+  syncFormFeedback.value = null
+  const action = await syncTodoNow()
+  if (action === 'uploaded') syncFormFeedback.value = {kind: 'ok', text: '已将本地待办上传到 GitHub'}
+  else if (action === 'downloaded') syncFormFeedback.value = {kind: 'ok', text: '已从 GitHub 下载最新待办'}
+  else if (action === 'up_to_date') syncFormFeedback.value = {kind: 'ok', text: '待办数据已是最新'}
+}
+async function onUploadLocal() {
+  syncFormFeedback.value = null
+  if (await uploadTodoLocal()) syncFormFeedback.value = {kind: 'ok', text: '已用本地待办覆盖云端文件'}
+}
+async function onDownloadRemote() {
+  syncFormFeedback.value = null
+  if (await downloadTodoRemote()) syncFormFeedback.value = {kind: 'ok', text: '已用云端待办覆盖本地数据'}
+}
+
 /* 确认弹窗 */
 const confirmIcon = computed(() => confirm.value?.icon === 'reset' ? RotateCcw : Trash2)
 function onConfirmKey(event: KeyboardEvent) {
@@ -137,6 +219,14 @@ function onConfirmKey(event: KeyboardEvent) {
 }
 watch(() => modal.value?.type, async type => {
   if (!type) return
+  if (type === 'sync') {
+    syncToken.value = ''
+    syncRepo.value = todoSync.config.repo
+    syncBranch.value = todoSync.config.branch || 'main'
+    syncPath.value = todoSync.config.path || 'xstar-todos.json'
+    syncTokenVisible.value = false
+    syncFormFeedback.value = null
+  }
   await nextTick()
   const target = rootEl.value?.querySelector<HTMLElement>('.modal [autofocus]')
     || rootEl.value?.querySelector<HTMLElement>('.modal input:not([type="color"]):not([type="radio"]):not([type="hidden"]), .modal textarea, .modal select')
@@ -367,6 +457,79 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
         <div class="modal-foot">
           <span class="spacer"/>
           <button type="button" class="btn primary" @click="closeModal">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- GitHub 同步设置 -->
+    <div v-if="modal?.type === 'sync'" class="modal-backdrop" @mousedown.self="closeModal">
+      <div class="modal sync-modal">
+        <header class="modal-head">
+          <div>
+            <h2>GitHub 同步</h2>
+            <p>通过 GitHub 仓库中的 JSON 文件同步项目与任务；桌面卡片布局保留在本机。</p>
+          </div>
+          <button type="button" class="icon-btn" aria-label="关闭" @click="closeModal"><X/></button>
+        </header>
+        <div class="sync-status" :class="{on: todoSync.config.configured}">
+          <span class="sync-status-dot"/>
+          <div class="sync-status-text">
+            <b>{{ todoSync.config.configured ? 'GitHub 同步已配置' : '尚未配置 GitHub 同步' }}</b>
+            <small v-if="todoSync.config.configured">{{ todoSync.config.repo }} · {{ todoSync.config.branch }} · {{ todoSync.config.path }}</small>
+            <small v-else>填写 GitHub 令牌与仓库信息后即可开始同步</small>
+          </div>
+          <span class="sync-status-time">{{ formatSyncTime(todoSync.config.last_sync_at) }}</span>
+        </div>
+        <div v-if="syncConflict" class="sync-conflict">
+          <b>云端与本地都有修改</b>
+          <p>请选择保留哪一侧的数据：上传会用本地待办覆盖云端 JSON 文件（{{ formatExportedAt(syncConflict.remoteExportedAt) || '云端已有文件' }}），下载会用云端内容覆盖本地待办。桌面卡片布局不受影响。</p>
+          <div class="sync-conflict-actions">
+            <button type="button" class="btn primary small" :disabled="todoSync.busy" @click="onUploadLocal"><Upload/>上传本地覆盖云端</button>
+            <button type="button" class="btn ghost small" :disabled="todoSync.busy" @click="onDownloadRemote"><Download/>下载云端覆盖本地</button>
+          </div>
+        </div>
+        <div class="sync-form">
+          <label class="field">
+            <span>GitHub 令牌（Personal Access Token）</span>
+            <div class="sync-token-wrap">
+              <input
+                v-model="syncToken" :type="syncTokenVisible ? 'text' : 'password'" name="token" maxlength="512"
+                autocomplete="off" :disabled="todoSync.saving || todoSync.busy"
+                :placeholder="todoSync.config.has_token ? '已保存令牌，留空则保持不变' : 'ghp_... 或 github_pat_...'" autofocus
+              >
+              <button
+                type="button" class="sync-token-toggle" :title="syncTokenVisible ? '隐藏令牌' : '显示令牌'"
+                :aria-label="syncTokenVisible ? '隐藏令牌' : '显示令牌'" @click="syncTokenVisible = !syncTokenVisible"
+              ><EyeOff v-if="syncTokenVisible"/><Eye v-else/></button>
+            </div>
+          </label>
+          <label class="field">
+            <span>仓库</span>
+            <input v-model="syncRepo" type="text" name="repo" maxlength="201" autocomplete="off" :disabled="todoSync.saving || todoSync.busy" placeholder="owner/repo">
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>分支</span>
+              <input v-model="syncBranch" type="text" name="branch" maxlength="120" autocomplete="off" :disabled="todoSync.saving || todoSync.busy" placeholder="main">
+            </label>
+            <label class="field">
+              <span>JSON 文件路径</span>
+              <input v-model="syncPath" type="text" name="path" maxlength="200" autocomplete="off" :disabled="todoSync.saving || todoSync.busy" placeholder="xstar-todos.json">
+            </label>
+          </div>
+          <p class="sync-tip"><Info/><span>令牌仅保存在本机数据库，不会写入同步文件。推荐使用仅授权该仓库 Contents 读写权限的 Fine-grained PAT，并确保目标分支与所在目录已存在于仓库中。</span></p>
+          <div v-if="syncFormFeedback" class="sync-feedback" :class="syncFormFeedback.kind" role="status" aria-live="polite">
+            <Check v-if="syncFormFeedback.kind === 'ok'"/><AlertCircle v-else/>
+            <span>{{ syncFormFeedback.text }}</span>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" :disabled="todoSync.testing || todoSync.busy || todoSync.saving" @click="onTestSync"><RefreshCw v-if="todoSync.testing" class="spinning"/><Cloud v-else/>{{ todoSync.testing ? '测试中…' : '测试连接' }}</button>
+          <button type="button" class="btn ghost" :disabled="!todoSync.config.configured || todoSync.busy || todoSync.saving" title="立即同步当前待办数据" @click="onSyncNow"><RefreshCw :class="{spinning: todoSync.busy}"/>{{ todoSync.busy ? '同步中…' : '立即同步' }}</button>
+          <span class="spacer"/>
+          <span v-if="syncHasUnsaved && !todoSync.saving" class="sync-unsaved">有未保存的更改</span>
+          <button type="button" class="btn ghost" :disabled="todoSync.saving || todoSync.busy" @click="closeModal">关闭</button>
+          <button type="button" class="btn primary" :disabled="todoSync.saving || todoSync.busy" @click="onSaveSync"><RefreshCw v-if="todoSync.saving" class="spinning"/><Check v-else/>{{ todoSync.saving ? '保存中…' : '保存设置' }}</button>
         </div>
       </div>
     </div>

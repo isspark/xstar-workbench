@@ -60,6 +60,28 @@ export interface TodoImportData {
   todos: TodoTask[]
   widgets: TodoWidget[] | null
 }
+export interface TodoSyncState {
+  projects: TodoProject[]
+  todos: TodoTask[]
+}
+export interface TodoSyncConfig {
+  repo: string
+  branch: string
+  path: string
+  configured: boolean
+  has_token: boolean
+  last_sync_at: number
+  last_sha?: string
+}
+export interface TodoSyncOutcome {
+  action: 'uploaded' | 'downloaded' | 'up_to_date' | 'conflict'
+  data?: TodoSyncState
+  sha?: string
+  remote_exported_at?: string
+}
+export interface TodoSyncConflict {
+  remoteExportedAt?: string
+}
 
 export interface TaskDraft {
   title: string
@@ -74,6 +96,7 @@ export type TodoModal =
   | {type: 'task'; taskId: string | null; draft: TaskDraft}
   | {type: 'projects'}
   | {type: 'cards'}
+  | {type: 'sync'}
   | {type: 'import'; data: TodoImportData}
 export interface TodoConfirm {
   title: string
@@ -319,6 +342,16 @@ const modal = ref<TodoModal | null>(null)
 const confirm = ref<TodoConfirm | null>(null)
 const manageProjectId = ref('inbox')
 const manageCardId = ref<string | null>(null)
+const defaultSyncConfig = (): TodoSyncConfig => ({
+  repo: '', branch: 'main', path: 'xstar-todos.json', configured: false, has_token: false, last_sync_at: 0,
+})
+export const todoSync = reactive({
+  config: defaultSyncConfig(),
+  busy: false,
+  saving: false,
+  testing: false,
+})
+export const todoSyncConflict = ref<TodoSyncConflict | null>(null)
 
 function loadPrefs(): {view?: TodoView; filter?: string} {
   try {
@@ -1296,7 +1329,9 @@ export function validateImport(input: unknown): {ok: true; data: TodoImportData}
     if (!statuses.some(s => s.isDone) || !statuses.some(s => !s.isDone)) {
       return {ok: false, error: `项目「${name}」需要至少一个普通状态和一个完成状态`}
     }
-    projects.push({id, name, color: safeColor(raw.color), statuses})
+    const project: TodoProject = {id, name, color: safeColor(raw.color), statuses}
+    if (typeof raw.createdAt === 'string') project.createdAt = raw.createdAt
+    projects.push(project)
     projectIds.add(id)
   }
   const projectMap = new Map(projects.map(p => [p.id, p]))
@@ -1445,6 +1480,130 @@ export function applyImport(mode: 'replace' | 'append') {
 }
 
 /* ============================================================
+ * GitHub 同步
+ * ============================================================ */
+function syncPayload(): TodoSyncState {
+  const snap = snapshot()
+  return {projects: snap.projects, todos: snap.todos}
+}
+function applySyncConfig(config: TodoSyncConfig) {
+  todoSync.config = {...defaultSyncConfig(), ...config}
+}
+export async function loadSyncConfig(): Promise<TodoSyncConfig> {
+  const config = await invoke<TodoSyncConfig>('todo_sync_get_config')
+  applySyncConfig(config)
+  return config
+}
+export async function openSyncSettings() {
+  try {
+    await loadSyncConfig()
+  } catch (error) {
+    toast(`读取同步设置失败：${String(error)}`)
+  }
+  todoSyncConflict.value = null
+  modal.value = {type: 'sync'}
+}
+export async function saveSyncSettings(token: string, repo: string, branch: string, path: string): Promise<TodoSyncConfig> {
+  if (todoSync.saving) throw new Error('正在保存同步设置')
+  todoSync.saving = true
+  try {
+    const config = await invoke<TodoSyncConfig>('todo_sync_save_config', {
+      token: token.trim() || null, repo, branch, path,
+    })
+    applySyncConfig(config)
+    todoSyncConflict.value = null
+    return config
+  } finally {
+    todoSync.saving = false
+  }
+}
+export async function testSyncConnection(token: string, repo: string, branch: string, path: string): Promise<string> {
+  return invoke<string>('todo_sync_test_connection', {
+    token: token.trim() || null, repo, branch, path,
+  })
+}
+function applyRemoteSyncData(remote: TodoSyncState) {
+  const next = normalizeLoaded({
+    projects: remote.projects,
+    todos: remote.todos,
+    widgets: JSON.parse(JSON.stringify(data.widgets)),
+  })
+  applyData(next.data)
+  ensureUiValid()
+  persistPrefs()
+}
+async function finishSyncDownload(outcome: TodoSyncOutcome) {
+  if (!outcome.data) throw new Error('云端同步数据为空')
+  applyRemoteSyncData(outcome.data)
+  await saveTodo()
+  const config = await invoke<TodoSyncConfig>('todo_sync_mark_synced', {
+    state: syncPayload(),
+    sha: outcome.sha || '',
+  })
+  applySyncConfig(config)
+}
+export async function syncTodoNow(): Promise<TodoSyncOutcome['action'] | 'error' | 'busy'> {
+  if (todoSync.busy) return 'busy'
+  todoSync.busy = true
+  try {
+    const outcome = await invoke<TodoSyncOutcome>('todo_sync_run', {state: syncPayload()})
+    if (outcome.action === 'downloaded') {
+      await finishSyncDownload(outcome)
+      toast('已从 GitHub 下载最新待办')
+    } else if (outcome.action === 'uploaded') {
+      await loadSyncConfig()
+      toast('已将本地待办上传到 GitHub')
+    } else if (outcome.action === 'up_to_date') {
+      await loadSyncConfig()
+      toast('待办数据已是最新')
+    } else if (outcome.action === 'conflict') {
+      await loadSyncConfig()
+      todoSyncConflict.value = {remoteExportedAt: outcome.remote_exported_at}
+      modal.value = {type: 'sync'}
+      toast('云端与本地都有修改，请选择同步方向')
+    }
+    return outcome.action
+  } catch (error) {
+    toast(`同步失败：${String(error)}`)
+    return 'error'
+  } finally {
+    todoSync.busy = false
+  }
+}
+export async function uploadTodoLocal(): Promise<boolean> {
+  if (todoSync.busy) return false
+  todoSync.busy = true
+  try {
+    await invoke<TodoSyncOutcome>('todo_sync_upload', {state: syncPayload()})
+    todoSyncConflict.value = null
+    await loadSyncConfig()
+    toast('已用本地待办覆盖云端文件')
+    return true
+  } catch (error) {
+    toast(`上传失败：${String(error)}`)
+    return false
+  } finally {
+    todoSync.busy = false
+  }
+}
+export async function downloadTodoRemote(): Promise<boolean> {
+  if (todoSync.busy) return false
+  todoSync.busy = true
+  try {
+    const outcome = await invoke<TodoSyncOutcome>('todo_sync_download')
+    await finishSyncDownload(outcome)
+    todoSyncConflict.value = null
+    toast('已用云端待办覆盖本地数据')
+    return true
+  } catch (error) {
+    toast(`下载失败：${String(error)}`)
+    return false
+  } finally {
+    todoSync.busy = false
+  }
+}
+
+/* ============================================================
  * 统一的组合式入口
  * ============================================================ */
 export function useTodo() {
@@ -1529,5 +1688,15 @@ export function useTodo() {
     exportTodos,
     importTodos,
     applyImport,
+    // GitHub 同步
+    sync: todoSync,
+    syncConflict: todoSyncConflict,
+    loadSyncConfig,
+    openSyncSettings,
+    saveSyncSettings,
+    testSyncConnection,
+    syncTodoNow,
+    uploadTodoLocal,
+    downloadTodoRemote,
   }
 }

@@ -17,6 +17,7 @@ mod dock_popup;
 mod show_desktop;
 mod native_taskbar;
  mod pomodoro;
+mod todo_sync;
 mod fnmusic;
 mod power;
 mod wallpapers;
@@ -475,7 +476,7 @@ fn main(){
   }
  });
 Ok(())})
-    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_card_hidden,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,monitor::monitor_subscribe,monitor::monitor_unsubscribe,monitor::monitor_sensor_status,monitor::install_temperature_sensor,monitor::set_monitor_interval,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
+    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_card_hidden,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,todo_sync::todo_sync_get_config,todo_sync::todo_sync_save_config,todo_sync::todo_sync_test_connection,todo_sync::todo_sync_run,todo_sync::todo_sync_upload,todo_sync::todo_sync_download,todo_sync::todo_sync_mark_synced,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,monitor::monitor_subscribe,monitor::monitor_unsubscribe,monitor::monitor_sensor_status,monitor::install_temperature_sensor,monitor::set_monitor_interval,monitor::set_monitor_card_item,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
      power_action,schedule_shutdown,schedule_restart,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,
