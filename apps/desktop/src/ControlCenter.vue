@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import {computed,onMounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,FolderOpen,FolderPlus,Hexagon,Image as ImageIcon,ImagePlus,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
+import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Download,Eye,EyeOff,FolderOpen,FolderPlus,Hexagon,Image as ImageIcon,ImagePlus,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Timer,Trash2} from 'lucide-vue-next'
 import type {DesktopMode} from './resident'
 import {MONITOR_CARD_DATA_ITEMS,MONITOR_CARD_TEMP_ITEMS,type MonitorCardConfig,type MonitorCardItemKey} from './monitor'
 import TrayPanel from './TrayPanel.vue'
+import WorkshopPanel from './WorkshopPanel.vue'
 
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
 type WallpaperItem={id:string;name:string;src:string;path:string;missing:boolean}
@@ -76,9 +77,10 @@ const engineKindLabels:Record<string,string>={scene:'场景',video:'视频',web:
 function thumbSrc(src:string,width=320){return /^https?:/i.test(src)?`${src}${src.includes('?')?'&':'?'}thumb=1&w=${width}`:src}
 const wallpaperLoading=ref(false),wallpaperBusy=ref(''),wallpaperError=ref(''),wallpaperNotice=ref('')
 let wallpaperNoticeTimer=0
-const wallTab=ref<'engine'|'folders'|'singles'>('engine')
+const wallTab=ref<'engine'|'folders'|'singles'|'workshop'>('engine')
 const wallpaperEmpty=computed(()=>!wallpapers.value.singles.length&&!wallpapers.value.folders.length&&!engineWallpapers.value.length&&!engineLoading.value)
 function pickDefaultWallTab(){
+  if(wallTab.value==='workshop')return
   if(wallTab.value==='engine'&&engineWallpapers.value.length)return
   if(wallTab.value==='folders'&&wallpapers.value.folders.length)return
   if(wallTab.value==='singles'&&wallpapers.value.singles.length)return
@@ -92,6 +94,10 @@ async function loadEngineWallpapers(){
   try{const view=await invoke<WeLibrary>('wallpaper_engine_scan');engineWallpapers.value=view.wallpapers;engineAvailable.value=view.available}
   catch(e){/* keep local library usable even if Steam/WE discovery fails */}
   finally{engineLoading.value=false}
+}
+async function onWorkshopDownloaded(){
+  await loadEngineWallpapers()
+  notifyWallpaper('创意工坊壁纸已下载并加入壁纸库，可在「Wallpaper Engine」标签中查看')
 }
 const wallpaperImageCount=computed(()=>wallpapers.value.singles.length+wallpapers.value.folders.reduce((total,folder)=>total+folder.items.length,0))
 function notifyWallpaper(text:string){
@@ -146,6 +152,7 @@ async function removeWallpaperFolder(folder:WallpaperFolder){
   finally{wallpaperBusy.value=''}
 }
 watch(tab,value=>{if(value==='wallpapers')void loadWallpapers()})
+watch(wallTab,value=>{if(value==='engine')void loadEngineWallpapers()})
 onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
 </script>
 
@@ -211,13 +218,14 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
         <p v-if="wallpaperError" class="wall-error" role="alert">{{wallpaperError}}</p>
         <p v-if="wallpaperNotice" class="wall-notice" role="status">{{wallpaperNotice}}</p>
         <div v-if="wallpaperEmpty&&wallpaperLoading" class="wall-empty">正在读取壁纸库…</div>
-        <div v-else-if="wallpaperEmpty" class="wall-empty">
+        <div v-else-if="wallpaperEmpty&&wallTab!=='workshop'" class="wall-empty">
           <span class="wall-empty-icon"><ImageIcon/></span>
           <b>还没有壁纸</b>
           <span>添加几张壁纸或一个文件夹。文件夹会按组展示其中的所有图片，并可在外观设置中作为自动轮播来源。</span>
           <div>
             <button class="wall-add primary" :disabled="!!wallpaperBusy" @click="wallpaperAction('files')"><ImagePlus/>添加壁纸</button>
             <button class="wall-add" :disabled="!!wallpaperBusy" @click="wallpaperAction('folder')"><FolderPlus/>添加文件夹</button>
+            <button class="wall-add" @click="wallTab='workshop'"><Download/>创意工坊</button>
           </div>
         </div>
         <template v-else>
@@ -226,6 +234,7 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
             <button type="button" role="tab" :aria-selected="wallTab==='engine'" :class="{active:wallTab==='engine'}" @click="wallTab='engine'"><Layers/>Wallpaper Engine<span class="tab-count">{{engineWallpapers.length}}</span></button>
             <button type="button" role="tab" :aria-selected="wallTab==='folders'" :class="{active:wallTab==='folders'}" @click="wallTab='folders'"><FolderOpen/>文件夹<span class="tab-count">{{wallpapers.folders.length}}</span></button>
             <button type="button" role="tab" :aria-selected="wallTab==='singles'" :class="{active:wallTab==='singles'}" @click="wallTab='singles'"><ImagePlus/>单张壁纸<span class="tab-count">{{wallpapers.singles.length}}</span></button>
+            <button type="button" role="tab" :aria-selected="wallTab==='workshop'" :class="{active:wallTab==='workshop'}" @click="wallTab='workshop'"><Download/>创意工坊</button>
           </div>
           <div class="wall-tab-panel">
             <template v-if="wallTab==='engine'">
@@ -261,6 +270,9 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
                   </div>
                 </section>
               </div>
+            </template>
+            <template v-else-if="wallTab==='workshop'">
+              <WorkshopPanel @downloaded="onWorkshopDownloaded"/>
             </template>
             <template v-else>
               <p v-if="!wallpapers.singles.length" class="wall-empty wall-empty-inline">还没有添加单张壁纸，点击右上角「添加壁纸」选择图片文件。</p>

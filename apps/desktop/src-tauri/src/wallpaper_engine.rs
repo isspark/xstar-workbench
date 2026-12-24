@@ -65,9 +65,26 @@ struct WeCache {
 }
 
 static CACHE: OnceLock<RwLock<Option<WeCache>>> = OnceLock::new();
+static WORKSHOP_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 fn cache() -> &'static RwLock<Option<WeCache>> {
     CACHE.get_or_init(|| RwLock::new(None))
+}
+
+/// Register the directory used by the built-in Workshop downloader as an
+/// additional Wallpaper Engine library source.
+pub fn set_workshop_download_root(path: PathBuf) {
+    let _ = WORKSHOP_ROOT.set(path);
+}
+
+fn workshop_download_root() -> Option<PathBuf> {
+    WORKSHOP_ROOT.get().cloned()
+}
+
+/// Re-run discovery so newly installed Workshop downloads become available to
+/// the renderer protocol immediately.
+pub fn scan_for_download() -> WeLibraryView {
+    scan()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -707,6 +724,12 @@ pub fn scan() -> WeLibraryView {
             roots.push((custom, "custom"));
         }
     }
+    if let Some(downloads) = workshop_download_root() {
+        if downloads.is_dir() {
+            available = true;
+            roots.push((downloads, "downloaded"));
+        }
+    }
     let (wallpapers, root_map) = scan_roots(&roots);
     let mut libs = Vec::new();
     for library in &libraries {
@@ -848,9 +871,12 @@ mod tests {
     use super::*;
 
     fn fixture() -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "xstar-we-fixture-{}",
-            std::process::id()
+            "xstar-we-fixture-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("scene")).unwrap();

@@ -22,6 +22,7 @@ mod fnmusic;
 mod power;
 mod wallpapers;
 mod wallpaper_engine;
+mod workshop;
 mod monitor;
 // Keep WebView2 renderers/audio alive while hidden, occluded or unfocused.
 // Wry replaces its defaults when custom arguments are supplied, so the default
@@ -437,6 +438,7 @@ fn main(){
  std::fs::create_dir_all(&dir).map_err(|_|"无法创建应用目录")?;let safe=std::env::args().any(|v|v=="--safe-mode");let mut st=Store::open(&dir.join("xstar.sqlite3"),safe)?;st.init_desktop()?;let is_safe=st.safe;
   let tray_enabled=!is_safe&&st.cfg.tray_dock_enabled;let dnd=st.cfg.notification_dnd;
   app.manage(Host(Mutex::new(st)));
+  workshop::init(app.handle());
   let monitor_service=monitor::MonitorService::start(app.handle().clone());app.manage(monitor_service);
   notify::prepare(app.handle(),dnd);
   attention::start(app.handle().clone());
@@ -487,5 +489,6 @@ Ok(())})
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
   notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout,
   fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url,
-  wallpapers::wallpaper_library,wallpapers::wallpaper_add_files,wallpapers::wallpaper_add_folder,wallpapers::wallpaper_remove_single,wallpapers::wallpaper_remove_folder,wallpaper_engine::wallpaper_engine_scan
+  wallpapers::wallpaper_library,wallpapers::wallpaper_add_files,wallpapers::wallpaper_add_folder,wallpapers::wallpaper_remove_single,wallpapers::wallpaper_remove_folder,wallpaper_engine::wallpaper_engine_scan,
+  workshop::workshop_search,workshop::workshop_item,workshop::workshop_tool_status,workshop::workshop_tool_install,workshop::workshop_credentials_status,workshop::workshop_save_credentials,workshop::workshop_clear_credentials,workshop::workshop_login_qr_start,workshop::workshop_login_qr_status,workshop::workshop_login_qr_cancel,workshop::workshop_downloads,workshop::workshop_download,workshop::workshop_download_cancel,workshop::workshop_download_retry,workshop::workshop_download_guard,workshop::workshop_download_remove,workshop::workshop_downloads_clear
  ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{EXITING.store(true,std::sync::atomic::Ordering::Relaxed);native_taskbar::shutdown();toast::shutdown();tray::stop();show_desktop::shutdown();attention::shutdown();bar::shutdown_hotkeys();}})}
