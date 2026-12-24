@@ -151,6 +151,7 @@ body.native-panel{background:transparent;overflow:hidden}
 .native-panel .start-top{cursor:move;flex:none}
 .native-panel .start-search{cursor:text}
 .native-panel .panel-content{flex:1;min-height:0;padding:20px 26px;overflow:auto;scrollbar-width:thin}
+.native-panel .panel-content.monitor-host{padding:18px 22px;overflow:auto}
 .native-panel .panel-content .metric{height:clamp(60px,17vh,140px)}
 .native-panel .panel-content .chart{height:80%}
 .resize-edge{position:fixed;z-index:100;display:block}

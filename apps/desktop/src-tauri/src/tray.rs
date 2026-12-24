@@ -18,21 +18,29 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    },
     System::DataExchange::COPYDATASTRUCT,
     UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        FindWindowExW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, IsWindow,
-        KillTimer, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
-        SendNotifyMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HWND_BROADCAST,
+        EnumWindows, FindWindowExW, GetClassNameW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+        GetWindowRect,
+        GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, PostQuitMessage,
+        RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW,
+        SetTimer, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_BROADCAST,
         HWND_TOPMOST, MSG, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SW_SHOWNOACTIVATE, WM_CLOSE, WM_COPYDATA, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE, WM_COPYDATA, WM_TIMER, WNDCLASSW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     },
 };
 
 const TRAY_SIGNATURE: u32 = 0x3475_3423;
 const COPYDATA_NOTIFY_ICON: usize = 1;
+const COPYDATA_GET_ICON_RECT: usize = 3;
+const RECT_QUERY_POSITION: u32 = 1;
+const RECT_QUERY_SIZE: u32 = 2;
 const NIF_MESSAGE: u32 = 0x01;
 const NIF_ICON: u32 = 0x02;
 const NIF_TIP: u32 = 0x04;
@@ -41,7 +49,11 @@ const NIF_INFO: u32 = 0x10;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x01;
 const NIN_SELECT: u32 = 0x0400;
+const NIN_POPUPOPEN: u32 = 0x0406;
+const NIN_POPUPCLOSE: u32 = 0x0407;
 
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
@@ -214,11 +226,93 @@ struct HostState {
     icons: Vec<IconEntry>,
 }
 
+#[derive(Clone)]
+struct NativePopupSession {
+    id: String,
+    owner_hwnd: isize,
+    owner_id: u32,
+    callback: u32,
+    version: u32,
+    weixin: bool,
+    windows: Vec<isize>,
+    token: u64,
+}
+
 static HOST: OnceLock<Mutex<HostState>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOST_EPOCH: AtomicU64 = AtomicU64::new(0);
+static NATIVE_POPUP: OnceLock<Mutex<Option<NativePopupSession>>> = OnceLock::new();
+static NATIVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Rectangle reported to `Shell_NotifyIconGetRect` while an app's native
+/// preview is opening from XStar's own tray UI. Applications such as WeChat
+/// verify the cursor is inside this rectangle before showing their preview.
+#[derive(Clone, Copy)]
+struct ActiveIconRect {
+    hwnd: u32,
+    id: u32,
+    guid: [u8; 16],
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+static ACTIVE_ICON_RECT: OnceLock<Mutex<Option<ActiveIconRect>>> = OnceLock::new();
+
+fn native_popup() -> &'static Mutex<Option<NativePopupSession>> {
+    NATIVE_POPUP.get_or_init(|| Mutex::new(None))
+}
+
+fn active_icon_rect() -> &'static Mutex<Option<ActiveIconRect>> {
+    ACTIVE_ICON_RECT.get_or_init(|| Mutex::new(None))
+}
+
+fn set_active_icon_rect(rect: Option<ActiveIconRect>) {
+    let mut guard = match active_icon_rect().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = rect;
+}
+
+/// `Shell_NotifyIconGetRect` asks the first `Shell_TrayWnd` (our host) for the
+/// icon's position and size using two `WM_COPYDATA` queries with `dwData = 3`.
+/// The two 16-bit halves of each `LRESULT` carry either `(x, y)` or `(w, h)`.
+fn handle_icon_rect_query(data: &[u8]) -> Option<LRESULT> {
+    if data.len() < 40 || u32_at(data, 0)? != TRAY_SIGNATURE {
+        return None;
+    }
+    let kind = u32_at(data, 4)?;
+    if kind != RECT_QUERY_POSITION && kind != RECT_QUERY_SIZE {
+        return None;
+    }
+    let hwnd = u32_at(data, 16)?;
+    let id = u32_at(data, 20)?;
+    let mut guid = [0u8; 16];
+    guid.copy_from_slice(&data[24..40]);
+    let target = {
+        let guard = match active_icon_rect().lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard
+    }?;
+    let guid_matches = guid != [0u8; 16] && guid == target.guid;
+    let window_matches = hwnd == target.hwnd && id == target.id;
+    if !guid_matches && !window_matches {
+        return None;
+    }
+    let (first, second) = if kind == RECT_QUERY_SIZE {
+        (target.width, target.height)
+    } else {
+        (target.x, target.y)
+    };
+    let packed = (first as u16 as usize) | ((second as u16 as usize) << 16);
+    Some(packed as LRESULT)
+}
 
 fn host() -> &'static Mutex<HostState> {
     HOST.get_or_init(|| Mutex::new(HostState::default()))
@@ -1146,6 +1240,12 @@ unsafe extern "system" fn host_proc(
                 } else {
                     forwarded
                 }
+            } else if copy.dwData == COPYDATA_GET_ICON_RECT {
+                if let Some(result) = handle_icon_rect_query(data) {
+                    result
+                } else {
+                    forward(msg, wparam, lparam)
+                }
             } else {
                 forward(msg, wparam, lparam)
             }
@@ -1568,6 +1668,487 @@ pub fn activate_app(app_id: &str, app: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(windows)]
+fn is_weixin_entry(entry: &IconEntry) -> bool {
+    let exe = entry.exe.to_lowercase();
+    exe.contains("weixin.exe") || (entry.name.contains("微信") && !exe.contains("wxwork"))
+}
+
+#[cfg(windows)]
+fn find_weixin_hover_window(pid: u32) -> Option<isize> {
+    struct Ctx {
+        pid: u32,
+        found: Option<isize>,
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == ctx.pid
+            && IsWindowVisible(hwnd) != 0
+            && popup_window_candidate(hwnd as isize)
+        {
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            if len > 0 {
+                let name = String::from_utf16_lossy(&class[..len as usize]);
+                if name.contains("QWindowToolSaveBits") {
+                    ctx.found = Some(hwnd as isize);
+                    return 0;
+                }
+            }
+        }
+        1
+    }
+    let mut ctx = Ctx {
+        pid,
+        found: None,
+    };
+    unsafe {
+        EnumWindows(Some(collect), &mut ctx as *mut Ctx as isize);
+    }
+    ctx.found
+}
+
+#[cfg(windows)]
+fn visible_windows_of_pid(pid: u32) -> Vec<isize> {
+    struct Ctx {
+        pid: u32,
+        windows: Vec<isize>,
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == ctx.pid && IsWindowVisible(hwnd) != 0 {
+            ctx.windows.push(hwnd as isize);
+        }
+        1
+    }
+    let mut ctx = Ctx {
+        pid,
+        windows: Vec::new(),
+    };
+    unsafe {
+        EnumWindows(Some(collect), &mut ctx as *mut Ctx as isize);
+    }
+    ctx.windows
+}
+
+#[cfg(windows)]
+fn popup_window_candidate(hwnd: isize) -> bool {
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd as HWND, &mut rect) } == 0 {
+        return false;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    width >= 32
+        && height >= 32
+        && width <= 4096
+        && height <= 4096
+        && rect.left > -30000
+        && rect.top > -30000
+}
+
+#[cfg(windows)]
+fn is_layered_window(hwnd: isize) -> bool {
+    let style = unsafe { GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE) };
+    style & WS_EX_LAYERED as isize != 0
+}
+
+#[cfg(windows)]
+fn native_popup_position(anchor: &crate::dock_popup::PopupAnchor, width: i32, height: i32) -> (i32, i32) {
+    let scale = if anchor.scale.is_finite() && (0.5..=4.0).contains(&anchor.scale) {
+        anchor.scale
+    } else {
+        1.0
+    };
+    let gap = (10.0 * scale).round() as i32;
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let point = POINT {
+        x: anchor.x + anchor.width / 2,
+        y: anchor.y + anchor.height / 2,
+    };
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    if !monitor.is_null() {
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+            work = info.rcWork;
+        }
+    }
+    let space_above = anchor.y - work.top;
+    let space_below = work.bottom - (anchor.y + anchor.height);
+    let fits_above = space_above >= height + gap;
+    let fits_below = space_below >= height + gap;
+    let above = if fits_above {
+        true
+    } else if fits_below {
+        false
+    } else {
+        space_above >= space_below
+    };
+    let mut y = if above {
+        anchor.y - gap - height
+    } else {
+        anchor.y + anchor.height + gap
+    };
+    let mut x = anchor.x + anchor.width / 2 - width / 2;
+    let max_x = (work.right - width).max(work.left);
+    let max_y = (work.bottom - height).max(work.top);
+    x = x.clamp(work.left, max_x);
+    y = y.clamp(work.top, max_y);
+    (x, y)
+}
+
+#[cfg(windows)]
+fn open_native_popup(
+    entry: &IconEntry,
+    id: String,
+    anchor: crate::dock_popup::PopupAnchor,
+) -> bool {
+    if entry.synthetic.is_some()
+        || entry.callback == 0
+        || entry.hwnd == 0
+        || entry.pid == 0
+        || unsafe { IsWindow(entry.hwnd as HWND) } == 0
+    {
+        return false;
+    }
+    // Snapshot the application's visible windows before forwarding the hover.
+    // Applications such as WeCom answer NIN_POPUPOPEN by showing their own rich
+    // message list window; any newly visible top-level window of the owner is
+    // that preview (plus its shadow window).
+    let is_weixin = is_weixin_entry(entry);
+    let existing_hover = if is_weixin {
+        find_weixin_hover_window(entry.pid)
+    } else {
+        None
+    };
+    let before = visible_windows_of_pid(entry.pid);
+    let mut cursor = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut cursor);
+    }
+    let guid = match entry.key {
+        Some(IconKey::Guid(guid)) => guid,
+        _ => [0u8; 16],
+    };
+    set_active_icon_rect(Some(ActiveIconRect {
+        hwnd: entry.hwnd,
+        id: entry.id,
+        guid,
+        x: anchor.x,
+        y: anchor.y,
+        width: anchor.width.max(1),
+        height: anchor.height.max(1),
+    }));
+    // Version 4 icons get the dedicated popup-open event. WeChat registers at
+    // version 4 but ignores NIN_POPUPOPEN and only reacts to WM_MOUSEMOVE.
+    // Older icons (WeCom registers without NIM_SETVERSION) also expect the
+    // classic mouse messages and show their rich preview on WM_MOUSEMOVE.
+    let open_event = if is_weixin {
+        WM_MOUSEMOVE
+    } else if entry.version > 3 {
+        NIN_POPUPOPEN
+    } else {
+        WM_MOUSEMOVE
+    };
+    let (wparam, lparam) = callback_params(entry.version, entry.id, open_event, cursor.x, cursor.y);
+    unsafe {
+        SendNotifyMessageW(entry.hwnd as HWND, entry.callback, wparam, lparam);
+    }
+    let mut found: Vec<isize> = Vec::new();
+    // WeChat shows its hover window from a short timer after the callback; give
+    // it enough time to run while still returning promptly for other apps.
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let fresh: Vec<isize> = visible_windows_of_pid(entry.pid)
+            .into_iter()
+            .filter(|hwnd| !before.contains(hwnd))
+            .filter(|&hwnd| popup_window_candidate(hwnd))
+            .collect();
+        if !fresh.is_empty() {
+            // The shadow is usually shown a frame after the main card; give it
+            // a moment so both move together and stay aligned with each other.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            found = fresh;
+            for hwnd in visible_windows_of_pid(entry.pid) {
+                if !before.contains(&hwnd)
+                    && !found.contains(&hwnd)
+                    && popup_window_candidate(hwnd)
+                {
+                    found.push(hwnd);
+                }
+            }
+            break;
+        }
+    }
+    if found.is_empty() {
+        if let Some(hwnd) = existing_hover {
+            if unsafe { IsWindowVisible(hwnd as HWND) } != 0
+                && popup_window_candidate(hwnd)
+            {
+                found.push(hwnd);
+            }
+        }
+    }
+    if found.is_empty() {
+        set_active_icon_rect(None);
+        return false;
+    }
+    let before_rects: Vec<(isize, RECT)> = found
+        .iter()
+        .map(|&hwnd| {
+            let mut rect = RECT::default();
+            unsafe {
+                GetWindowRect(hwnd as HWND, &mut rect);
+            }
+            (hwnd, rect)
+        })
+        .collect();
+    let main = found
+        .iter()
+        .copied()
+        .find(|&hwnd| !is_layered_window(hwnd))
+        .unwrap_or(found[0]);
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(main as HWND, &mut rect) } == 0 {
+        set_active_icon_rect(None);
+        return false;
+    }
+    let width = (rect.right - rect.left).max(1);
+    let height = (rect.bottom - rect.top).max(1);
+    let (target_x, target_y) = native_popup_position(&anchor, width, height);
+    let dx = target_x - rect.left;
+    let dy = target_y - rect.top;
+    // Compute every target up front: apps such as WeCom keep a separate shadow
+    // window attached to the card and may move it when the card is moved.
+    let targets: Vec<(isize, i32, i32)> = before_rects
+        .iter()
+        .map(|(hwnd, before)| (*hwnd, before.left + dx, before.top + dy))
+        .collect();
+    for (hwnd, x, y) in targets {
+        unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    let token = NATIVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let windows = found.clone();
+    let session = NativePopupSession {
+        id: id.clone(),
+        owner_hwnd: entry.hwnd as isize,
+        owner_id: entry.id,
+        callback: entry.callback,
+        version: entry.version,
+        weixin: is_weixin,
+        windows: windows.clone(),
+        token,
+    };
+    {
+        let mut guard = match native_popup().lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = Some(session);
+    }
+    spawn_native_popup_watcher(token, windows, anchor, is_weixin);
+    true
+}
+
+#[cfg(windows)]
+fn spawn_native_popup_watcher(
+    token: u64,
+    windows: Vec<isize>,
+    anchor: crate::dock_popup::PopupAnchor,
+    weixin: bool,
+) {
+    std::thread::spawn(move || {
+        let mut outside_since: Option<std::time::Instant> = None;
+        loop {
+            if NATIVE_SEQ.load(Ordering::SeqCst) != token {
+                break;
+            }
+            let mut any_visible = false;
+            let mut rects: Vec<RECT> = Vec::new();
+            for &hwnd in &windows {
+                if unsafe { IsWindow(hwnd as HWND) } == 0
+                    || unsafe { IsWindowVisible(hwnd as HWND) } == 0
+                {
+                    continue;
+                }
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(hwnd as HWND, &mut rect) } != 0
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
+                {
+                    any_visible = true;
+                    rects.push(rect);
+                }
+            }
+            if !any_visible {
+                shutdown_native_popup(Some(token), true);
+                break;
+            }
+            let mut cursor = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut cursor);
+            }
+            let in_anchor = cursor.x >= anchor.x - 8
+                && cursor.x < anchor.x + anchor.width + 8
+                && cursor.y >= anchor.y - 8
+                && cursor.y < anchor.y + anchor.height + 8;
+            let in_popup = rects.iter().any(|rect| {
+                cursor.x >= rect.left - 10
+                    && cursor.x < rect.right + 10
+                    && cursor.y >= rect.top - 10
+                    && cursor.y < rect.bottom + 10
+            });
+            if in_anchor || in_popup {
+                outside_since = None;
+            } else {
+                // WeChat destroys its preview from its own 500ms timer after the
+                // cursor leaves; wait for that clean teardown instead of hiding
+                // the Win32 window behind Qt's back (which leaves WeChat stuck
+                // thinking the preview is still visible).
+                let grace = if weixin { 1600 } else { 320 };
+                match outside_since {
+                    Some(start) if start.elapsed() >= std::time::Duration::from_millis(grace) => {
+                        shutdown_native_popup(Some(token), true);
+                        break;
+                    }
+                    Some(_) => {}
+                    None => outside_since = Some(std::time::Instant::now()),
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+    });
+}
+
+fn shutdown_native_popup(only_token: Option<u64>, emit: bool) -> Option<NativePopupSession> {
+    set_active_icon_rect(None);
+    let removed = {
+        let mut guard = match native_popup().lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let matches = guard
+            .as_ref()
+            .is_some_and(|session| only_token.is_none() || only_token == Some(session.token));
+        if matches {
+            guard.take()
+        } else {
+            None
+        }
+    }?;
+    NATIVE_SEQ.fetch_add(1, Ordering::SeqCst);
+    #[cfg(windows)]
+    unsafe {
+        if !removed.weixin && IsWindow(removed.owner_hwnd as HWND) != 0 {
+            let mut cursor = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut cursor);
+            let close_event = if removed.version > 3 {
+                NIN_POPUPCLOSE
+            } else {
+                WM_MOUSELEAVE
+            };
+            let (wparam, lparam) = callback_params(
+                removed.version,
+                removed.owner_id,
+                close_event,
+                cursor.x,
+                cursor.y,
+            );
+            SendNotifyMessageW(
+                removed.owner_hwnd as HWND,
+                removed.callback,
+                wparam,
+                lparam,
+            );
+        }
+        // Apps normally hide their own hover window on NIN_POPUPCLOSE. Hide it
+        // as a fallback if it is still visible, but never touch a newer popup.
+        // WeChat rejects the close callback and removes its preview itself once
+        // Shell_NotifyIconGetRect / cursor checks fail; hiding the HWND behind
+        // its back would leave the Qt widget thinking it is still visible.
+        if !removed.weixin {
+            let seq_after = NATIVE_SEQ.load(Ordering::SeqCst);
+            let windows = removed.windows.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(140));
+                if NATIVE_SEQ.load(Ordering::SeqCst) != seq_after {
+                    return;
+                }
+                for hwnd in windows {
+                    if IsWindow(hwnd as HWND) != 0 && IsWindowVisible(hwnd as HWND) != 0 {
+                        ShowWindow(hwnd as HWND, SW_HIDE);
+                    }
+                }
+            });
+        }
+    }
+    if emit {
+        if let Some(app) = APP.get() {
+            let _ = app.emit(
+                "tray-native-popup-hidden",
+                serde_json::json!({ "id": removed.id }),
+            );
+        }
+    }
+    Some(removed)
+}
+
+/// Forward the shell's hover callback (`NIN_POPUPOPEN` / `NIN_POPUPCLOSE`) to a
+/// tray icon owner so apps with a custom preview window (for example WeCom's
+/// message list) can show and dismiss it from XStar's own tray Dock.
+#[tauri::command]
+pub async fn tray_native_popup(
+    id: String,
+    open: bool,
+    anchor: Option<crate::dock_popup::PopupAnchor>,
+) -> R<bool> {
+    if !open {
+        shutdown_native_popup(None, true);
+        return Ok(false);
+    }
+    let Some(anchor) = anchor else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        // Only one native preview is tracked at a time.
+        shutdown_native_popup(None, true);
+        let Some(entry) = find_entry_by_id(&id) else {
+            return Ok(false);
+        };
+        #[cfg(windows)]
+        {
+            Ok(open_native_popup(&entry, id, anchor))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (entry, id, anchor);
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

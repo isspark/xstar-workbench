@@ -7,7 +7,9 @@ import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
 import {usePageWindow} from './pageWindow'
-import ResourceChart from './ResourceChart.vue'
+import MonitorCard from './MonitorCard.vue'
+import MonitorPage from './MonitorPage.vue'
+import {useMonitor} from './monitor'
 import DesktopFiles from './DesktopFiles.vue'
 import {useResident} from './resident'
 import {apps,useDockTasks,useThumbnails,useAppNotifications,dockLabel,dockMenu,setPin,type DockItem,type Task} from './dockTasks'
@@ -54,11 +56,7 @@ function cancelPage(event:Event){
   if(pageHistory.value.length){event.preventDefault();void backPage()}
 }
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
-type Temperature={name:string;kind:string;temperature:number}
-type Gpu={name:string;usage?:number;temperature?:number;memory_used:number;memory_total:number}
-type Metric={cpu:number;memory_used:number;memory_total:number;gpus:Gpu[];temperatures:Temperature[]}
-type ChartSeries={key:string;label:string;title?:string;value?:number;data:number[]}
-type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
+type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;interval?:number;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
 const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',fnmusic:'音乐管理',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,fnmusic:Music2,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
@@ -136,6 +134,12 @@ const settingsTab=ref('desktop')
 type PageEntry={page:Page;index:string}
 const pageHistory=ref<PageEntry[]>([])
 const panelOpen=ref(false),barEnabled=ref(false),shortcuts=ref<string[]>([])
+const monitorEnabled=()=>isPanel?page.value==='metrics'&&panelOpen.value&&active('monitor'):active('monitor')&&!quiet.value
+const {snapshot:monitorSnapshot,history:monitorHistory,status:monitorStatus,error:monitorError}=useMonitor({
+  enabled:monitorEnabled,
+  interval:()=>interval.value,
+  onError:e=>{if(isPanel&&page.value==='metrics')error.value=String(e)}
+})
 const dockAlwaysOnTop=ref(false)
 const winDAppDesktop=ref(true)
 const hideNativeTaskbar=ref(true)
@@ -161,7 +165,7 @@ async function toggleKeys(enabled:boolean){
   keysEnabled.value=enabled
   localStorage.setItem('xstar-hotkeys',enabled?'on':'off')
 }
-const now=ref(new Date()), history=ref<Record<string,number[]>>({}), memory=ref('采集中…'), gpus=ref<Metric['gpus']>([]), temperatures=ref<Metric['temperatures']>([])
+const now=ref(new Date()), interval=ref(2)
 const project=ref(''), newPath=ref(''), projects=ref<string[]>([]), tool=ref('')
 const tools=computed(()=>plugins.value.filter(p=>['opencode','codex'].includes(p.id)&&p.enabled))
 const recent=ref<[string,string][]>([])
@@ -311,69 +315,15 @@ async function hideDesktop(){
   try { await invoke('hide_desktop') } catch(e) { report(e) }
 }
 
-function sample(m:Metric){
-  if(!m.memory_total)return
-  const gb=(v:number)=>(v/1024**3).toFixed(1)
-  memory.value=`${gb(m.memory_used)} / ${gb(m.memory_total)} GB`
-  gpus.value=m.gpus??[]
-  temperatures.value=m.temperatures??[]
-  const next:Record<string,number[]>={}
-  const push=(key:string,value:number|undefined)=>{
-    if(value==null){next[key]=history.value[key]??[];return}
-    next[key]=[...(history.value[key]??[]).slice(-43),Math.min(100,Math.max(0,value))]
-  }
-  push('cpu',m.cpu)
-  push('memory',100*m.memory_used/m.memory_total)
-  ;(m.gpus??[]).forEach((gpu,i)=>push(`gpu-${i}`,gpu.usage))
-  history.value=next
-}
-const latest=(key:string)=>history.value[key]?.at(-1)
-const metricSeries=computed<ChartSeries[]>(()=>{
-  const rows:ChartSeries[]=[
-    {key:'cpu',label:'CPU',value:latest('cpu'),data:history.value.cpu??[]},
-    {key:'memory',label:'内存',value:latest('memory'),data:history.value.memory??[]},
-  ]
-  if(!gpus.value.length)rows.push({key:'gpu-0',label:'GPU',data:[]})
-  gpus.value.forEach((gpu,i)=>rows.push({
-    key:`gpu-${i}`,
-    label:gpus.value.length>1?`GPU${i+1}`:'GPU',
-    title:[gpu.name,gpu.temperature==null?undefined:`${Math.round(gpu.temperature)} °C`].filter(Boolean).join(' · '),
-    value:gpu.usage,
-    data:history.value[`gpu-${i}`]??[]
-  }))
-  return rows
-})
-const gpuName=computed(()=>gpus.value.length?gpus.value.map(g=>g.name).join(' · '):'未检测到 GPU')
-const coreTemperatures=computed(()=>{
-  const labels:[string,string][]=[['cpu','CPU'],['memory','内存'],['gpu','GPU'],['motherboard','主板']]
-  return labels.map(([kind,label])=>{
-    const list=temperatures.value.filter(t=>t.kind===kind).sort((a,b)=>b.temperature-a.temperature)
-    return {kind,label,list,text:list.length?list.map(t=>`${t.name} ${Math.round(t.temperature)} °C`).join(' · '):'不可用'}
-  })
-})
-const temperatureChips=computed(()=>coreTemperatures.value.map(row=>({
-  key:row.kind,label:row.label,value:row.list.length?row.list.map(t=>`${Math.round(t.temperature)} °C`).join(' / '):'—'
-})))
-const temperatureHint=computed(()=>!temperatures.value.some(t=>t.kind==='cpu')||!temperatures.value.some(t=>t.kind==='memory'))
-async function refreshTemperatures(){
-  if(busy.value)return
-  busy.value=true
-  try{sample(await invoke<Metric>('system_metrics',{refresh:true}))}catch(e){report(e)}finally{busy.value=false}
-}
-async function installTemperatureSensor(){
-  if(busy.value)return
-  busy.value=true
-  try{
-    await invoke('install_temperature_sensor')
-    toast('温度组件已安装并启动，正在读取传感器')
-    window.setTimeout(()=>{void invoke<Metric>('system_metrics',{refresh:true}).then(sample).catch(()=>{})},6000)
-  }catch(e){report(e)}
-  finally{busy.value=false}
+async function setMonitorInterval(seconds:number){
+  try{const saved=await invoke<number>('set_monitor_interval',{interval:seconds});interval.value=saved;changed()}
+  catch(e){report(e)}
 }
 async function refresh(){
   const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
   plugins.value=list
   hidden.value=cfg.hidden
+  interval.value=cfg.interval??2
   if(active('pomodoro'))void pomodoro.refresh().catch(()=>{})
   else pomodoro.clear()
   pins.value=cfg.pins
@@ -542,7 +492,6 @@ onMounted(async()=>{
     listeners.push(await listen<boolean>('bar-enabled',e=>barEnabled.value=e.payload))
     listeners.push(await listen<boolean>('native-taskbar-setting',e=>hideNativeTaskbar.value=e.payload))
     listeners.push(await listen<boolean>('desktop-dock-enabled',e=>desktopDockWindow.value=e.payload))
-    stop=await listen<Metric>('metrics',e=>{if(active('monitor')||page.value==='metrics')sample(e.payload)})
     if(isPanel){
       // Only the panel owns page requests. Tauri listeners receive every
       // emitted event regardless of target, so also listening in the desktop
@@ -572,7 +521,6 @@ onMounted(async()=>{
     },6000)
     listeners.push(await listen<string>('show-group',e=>{if(available()){selected.value=e.payload;openPage('windows')}}))
     if(!cfg.safe_mode)await toggleKeys(keysEnabled.value).catch(report)
-    if(active('monitor'))sample(await invoke<Metric>('system_metrics',{refresh:false}))
   }catch(e){report(e)}
 })
 onUnmounted(()=>{delete (window as any).xstarOpenWallpaperManager;document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
@@ -616,7 +564,6 @@ async function showPage(target:Page,index=''){
     loginStart().catch(report)
     if(!safeMode.value)invoke<string[]>('hotkeys',{enabled:null}).then(keys=>shortcuts.value=keys).catch(report)
   }
-  if(target==='metrics')sample(await invoke<Metric>('system_metrics',{refresh:false}))
   if(target==='pomodoro'&&active('pomodoro'))void pomodoro.refresh().catch(()=>{})
 }
 async function backPage(){
@@ -699,7 +646,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     <div class="right">
       <section v-if="active('monitor')" data-card="monitor">
         <h3><Activity/>系统资源<button aria-label="资源详情" @click="openPage('metrics')"><Ellipsis/></button></h3>
-        <div class="card-body"><ResourceChart :series="metricSeries"/><div class="metric-temps"><span v-for="t in temperatureChips" :key="t.key">{{t.label}} {{t.value}}</span></div></div>
+        <div class="card-body"><MonitorCard :snapshot="monitorSnapshot" :history="monitorHistory"/></div>
         <button class="card-grip" aria-label="调整系统资源卡片大小"></button>
       </section>
       <i v-if="active('monitor')" aria-hidden="true" class="card-space"></i>
@@ -785,12 +732,9 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
           </button>
           <p v-if="!choices.length">所有窗口都已关闭</p>
         </div>
-        <div v-else-if="page==='metrics'" class="panel-content">
-           <ResourceChart :series="metricSeries"/><p>每 2 秒刷新 · {{gpuName}}</p><div class="row">内存 {{memory}}</div>
-           <div v-for="(g,i) in gpus" :key="g.name+i" class="row">GPU {{i+1}} {{g.name}} · 使用率 {{g.usage==null?'不可用':`${Math.round(g.usage)}%`}} · {{g.temperature==null?'温度不可用':`${Math.round(g.temperature)} °C`}} · 显存 {{g.memory_total?`${(g.memory_used/1024**3).toFixed(1)} / ${(g.memory_total/1024**3).toFixed(1)} GB`:'不可用'}}</div>
-           <div v-for="row in coreTemperatures" :key="row.kind" class="row">{{row.label}}温度 {{row.text}}</div>
-           <button class="new" :disabled="busy" @click="refreshTemperatures"><Activity/>刷新温度</button>
-            <template v-if="temperatureHint"><p>CPU、内存温度需要 OpenHardwareMonitor 硬件传感器支持。组件会随登录自动启动，首次安装需管理员授权。</p><button class="new" :disabled="busy" @click="installTemperatureSensor"><Activity/>安装温度组件</button></template>
+        <div v-else-if="page==='metrics'" class="panel-content monitor-host">
+          <MonitorPage v-if="active('monitor')" :snapshot="monitorSnapshot" :history="monitorHistory" :interval="interval" :monitor-status="monitorStatus" :monitor-error="monitorError" @interval="setMonitorInterval"/>
+          <p v-else class="shell-note">系统资源插件未启用</p>
         </div>
         <div v-else-if="page==='ai'" class="panel-content">
           <p>工作目录</p>
@@ -808,8 +752,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
          <p v-else-if="page==='pomodoro'" class="shell-note">番茄时钟插件未启用，请前往插件中心启用。</p>
          <FnMusicPage v-else-if="panelOpen&&page==='fnmusic'&&active('fnmusic')"/>
          <p v-else-if="page==='fnmusic'" class="shell-note">飞牛音乐插件未启用，请前往插件中心启用。</p>
-        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart" :initial-tab="settingsTab"
-            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @win-d-app-desktop="run(async()=>{const next=!winDAppDesktop;await invoke('set_win_d_xstar_desktop',{enabled:next});winDAppDesktop=next})" @hide-native-taskbar="run(async()=>{const next=!hideNativeTaskbar;await invoke('set_hide_native_taskbar',{enabled:next});hideNativeTaskbar=next;channel.postMessage({nativeTaskbar:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @exit-safe="exitSafeMode"/>
+        <ControlCenter v-else-if="panelOpen&&(page==='plugins'||page==='settings')" :key="page" :page="page" :plugins="plugins" :safe="safeMode" :mode="mode" :bar="barEnabled" :dock="active('dock')" :dock-top="dockAlwaysOnTop" :win-d-app-desktop="winDAppDesktop" :hide-native-taskbar="hideNativeTaskbar" :quiet="quiet" :interval="interval" :busy="busy" :keys="keysEnabled" :shortcuts="shortcuts" :auto="autoStart" :initial-tab="settingsTab"
+            @plugin="changePlugin" @mode="v=>channel.postMessage({mode:v})" @bar="run(()=>toggleBar(!barEnabled))" @dock-top="run(async()=>{const next=!dockAlwaysOnTop;await invoke('set_dock_always_on_top',{enabled:next});dockAlwaysOnTop=next;channel.postMessage({dockTop:next})})" @win-d-app-desktop="run(async()=>{const next=!winDAppDesktop;await invoke('set_win_d_xstar_desktop',{enabled:next});winDAppDesktop=next})" @hide-native-taskbar="run(async()=>{const next=!hideNativeTaskbar;await invoke('set_hide_native_taskbar',{enabled:next});hideNativeTaskbar=next;channel.postMessage({nativeTaskbar:next})})" @keys="run(()=>toggleKeys(!keysEnabled))" @auto="run(()=>loginStart(!autoStart))" @system="systemPanel" @studio="openStudio" @quiet="toggleQuiet" @hide="hideDesktop" @page="openPage" @interval="setMonitorInterval" @exit-safe="exitSafeMode"/>
         <div ref="studioMount" class="shell-studio-slot" v-show="page==='studio'"></div>
         <p v-if="error" class="shell-error" role="alert">{{error}}</p>
         </div>

@@ -1,0 +1,12 @@
+﻿LibreHardwareMonitorLib 0.9.6 and its bundled dependencies are distributed under
+the Mozilla Public License 2.0 (https://www.mozilla.org/en-US/MPL/2.0/).
+Source: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor
+Dependencies: HidSharp, DiskInfoToolkit, RAMSPDToolkit-NDD, BlackSharp.Core,
+System.Management and Microsoft .NET runtime libraries.
+
+PawnIO 2.2.0 (PawnIO_setup.exe) is redistributed unmodified under the
+GNU General Public License v2.0 (https://www.gnu.org/licenses/old-licenses/gpl-2.0.html).
+Source: https://github.com/namazso/PawnIO (driver) and
+https://github.com/namazso/PawnIO.Setup (installer).
+The temperature helper installs the signed PawnIO kernel driver so
+LibreHardwareMonitor can read CPU, motherboard and storage sensors.

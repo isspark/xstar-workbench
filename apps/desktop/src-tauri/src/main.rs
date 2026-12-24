@@ -20,22 +20,21 @@ mod native_taskbar;
 mod fnmusic;
 mod power;
 mod wallpapers;
+mod monitor;
 // Keep WebView2 renderers/audio alive while hidden, occluded or unfocused.
 // Wry replaces its defaults when custom arguments are supplied, so the default
 // disabled features are kept alongside the occlusion/backgrounding switches.
-pub const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling";
-use std::{fs,path::PathBuf,process::Command,sync::{Mutex,OnceLock},time::{Duration,Instant}};
+// HardwareMediaKeyHandling is disabled because Windows' system media controls
+// integration was delivering a pause action right after playback started,
+// which made the desktop music card pause itself.
+pub const BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,HardwareMediaKeyHandling";
+use std::{path::PathBuf,process::Command,sync::Mutex,time::Duration};
  use serde::{Deserialize,Serialize};
  use serde_json::Value;
- use sysinfo::{CpuRefreshKind,MemoryRefreshKind,RefreshKind,System};
 use tauri::{Emitter,Manager,State};
-use tauri::path::BaseDirectory;
 use store::{Config,Host,Store,R,SAFE_HIDDEN};
 static EXITING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 
- #[derive(Clone,Serialize,Default)]struct GpuMetrics{name:String,usage:Option<f32>,temperature:Option<f32>,memory_used:u64,memory_total:u64}
- #[derive(Clone,Serialize,Default)]struct TemperatureReading{name:String,kind:String,temperature:f32}
- #[derive(Clone,Serialize)]struct Metrics{cpu:f32,memory_used:u64,memory_total:u64,gpus:Vec<GpuMetrics>,temperatures:Vec<TemperatureReading>,stale:bool}
  #[derive(Clone,Serialize)]struct PluginInfo{id:String,name:String,installed:bool,enabled:bool,blocked:bool,requires:Vec<String>,description:String}
 #[derive(Clone,Deserialize)]struct Launch{tool:String,project:String}
  fn home(app:&tauri::AppHandle)->R<PathBuf>{app.path().app_data_dir().map_err(|_|"无法定位应用数据目录".into())}
@@ -254,230 +253,6 @@ fn hidden_command(program:&str)->Command{
  command.creation_flags(0x08000000|0x00004000);
  command
 }
-#[cfg(windows)]
-fn command_output_timeout(mut command:Command,timeout:Duration)->Option<std::process::Output>{
- use std::process::Stdio;
- let mut child=command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
- let deadline=Instant::now()+timeout;
- loop {
-  match child.try_wait() {
-   Ok(Some(_))=>return child.wait_with_output().ok(),
-   Ok(None) if Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(25)),
-   _=>{let _=child.kill();return child.wait_with_output().ok();}
-  }
- }
-}
- static NVIDIA_CACHE:OnceLock<Mutex<Option<(Instant,Vec<GpuMetrics>)>>>=OnceLock::new();
-
- // Native GPU usage via PDH; no subprocess and no PowerShell.
- #[cfg(windows)]
- mod gpu_counters {
-  use super::GpuMetrics;
-  use std::ffi::OsStr;
-  use std::os::windows::ffi::OsStrExt;
-  use std::sync::{Mutex,OnceLock};
-  use windows::core::PCWSTR;
-  use windows::Win32::System::Performance::{PdhAddEnglishCounterW,PdhCloseQuery,PdhCollectQueryData,PdhGetFormattedCounterArrayW,PdhOpenQueryW,PDH_CSTATUS_NEW_DATA,PDH_CSTATUS_VALID_DATA,PDH_FMT_COUNTERVALUE_ITEM_W,PDH_FMT_DOUBLE,PDH_HCOUNTER,PDH_HQUERY,PDH_MORE_DATA};
-  struct Query{handle:PDH_HQUERY,counter:PDH_HCOUNTER}
-  unsafe impl Send for Query{}
-  impl Drop for Query{fn drop(&mut self){unsafe{let _=PdhCloseQuery(self.handle);}}}
-  fn init()->Option<Query>{
-   let path:Vec<u16>=OsStr::new(r"\GPU Engine(*)\Utilization Percentage").encode_wide().chain(std::iter::once(0)).collect();
-   unsafe{
-    let mut handle=PDH_HQUERY::default();
-    if PdhOpenQueryW(PCWSTR::null(),0,&mut handle)!=0{return None}
-    let mut counter=PDH_HCOUNTER::default();
-    if PdhAddEnglishCounterW(handle,PCWSTR(path.as_ptr()),0,&mut counter)!=0{let _=PdhCloseQuery(handle);return None}
-    let _=PdhCollectQueryData(handle);
-    Some(Query{handle,counter})
-   }
-  }
-  pub fn read()->Vec<GpuMetrics>{
-   static QUERY:OnceLock<Mutex<Option<Query>>>=OnceLock::new();
-   let cell=QUERY.get_or_init(||Mutex::new(init()));
-   let Ok(mut guard)=cell.lock() else{return Vec::new()};
-   let Some(state)=guard.as_mut() else{return Vec::new()};
-   unsafe{
-    if PdhCollectQueryData(state.handle)!=0{return Vec::new()}
-    let mut size=0u32; let mut count=0u32;
-    let status=PdhGetFormattedCounterArrayW(state.counter,PDH_FMT_DOUBLE,&mut size,&mut count,None);
-    if status!=PDH_MORE_DATA||size==0||count==0{return Vec::new()}
-    // PDH_FMT_COUNTERVALUE_ITEM_W requires pointer alignment.
-    let mut buffer=vec![0u64;(size as usize+7)/8];
-    let status=PdhGetFormattedCounterArrayW(state.counter,PDH_FMT_DOUBLE,&mut size,&mut count,Some(buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W));
-    if status!=0{return Vec::new()}
-    let items=std::slice::from_raw_parts(buffer.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W,count as usize);
-    let mut peak=0.0f32;
-    for item in items{
-     let value=item.FmtValue;
-     if value.CStatus!=PDH_CSTATUS_VALID_DATA&&value.CStatus!=PDH_CSTATUS_NEW_DATA{continue}
-     let usage=value.Anonymous.doubleValue;
-     if usage.is_finite()&&usage as f32>peak{peak=usage as f32}
-    }
-    vec![GpuMetrics{name:"GPU".into(),usage:Some(peak.clamp(0.0,100.0)),temperature:None,memory_used:0,memory_total:0}]
-   }
-  }
- }
-
- fn collect_nvidia_metrics()->Vec<GpuMetrics>{
-  #[cfg(windows)] {
-   let cache=NVIDIA_CACHE.get_or_init(||Mutex::new(None));
-   if let Ok(guard)=cache.lock(){
-    if let Some((when,gpus))=guard.as_ref(){
-     // Don't probe a missing nvidia-smi every few seconds; retry once a minute.
-     let ttl=if gpus.is_empty(){Duration::from_secs(60)}else{Duration::from_secs(15)};
-     if when.elapsed()<ttl{return gpus.clone()}
-    }
-   }
-   let mut nvidia=hidden_command("nvidia-smi");nvidia.args(["--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"]);
-   let next=if let Some(output)=command_output_timeout(nvidia,Duration::from_secs(4)){
-    if output.status.success(){
-     String::from_utf8_lossy(&output.stdout).lines().filter_map(|line|{let parts:Vec<_>=line.split(',').map(str::trim).collect();(parts.len()>=5).then(||GpuMetrics{name:parts[0].into(),usage:parts[1].parse().ok(),temperature:parts[2].parse().ok(),memory_used:parts[3].parse::<u64>().unwrap_or(0)*1024*1024,memory_total:parts[4].parse::<u64>().unwrap_or(0)*1024*1024})}).collect::<Vec<_>>()
-    }else{Vec::new()}
-   }else{Vec::new()};
-   if let Ok(mut guard)=cache.lock(){*guard=Some((Instant::now(),next.clone()));}
-   return next;
-  }
-  #[cfg(not(windows))]{Vec::new()}
- }
- fn collect_gpu_metrics()->Vec<GpuMetrics>{
-  let nvidia=collect_nvidia_metrics();
-  if !nvidia.is_empty(){return nvidia}
-  #[cfg(windows)]{return gpu_counters::read()}
-  #[cfg(not(windows))]{Vec::new()}
- }
- fn temperature_kind(name:&str)->&'static str{
-  let name=name.to_ascii_lowercase();
-  if name.contains("gpu")||name.contains("nvidia")||name.contains("radeon")||name.contains("graphics"){"gpu"}
-  else if name.contains("memory")||name.contains("dimm")||name.contains("ram"){"memory"}
-  else if name.contains("motherboard")||name.contains("mainboard")||name.contains("chipset")||name.contains("system")||name.contains("vrm"){"motherboard"}
-  else if name.contains("cpu")||name.contains("package")||name.contains("core"){"cpu"}
-  else{"other"}
- }
- fn collect_component_temperatures()->Vec<TemperatureReading>{
-  let mut readings=Vec::new();
-  #[cfg(windows)] {
-   // LibreHardwareMonitor/OpenHardwareMonitor expose named CPU, memory and
-   // motherboard sensors. Without them, fall back to ACPI thermal zones,
-   // including the unprivileged "Thermal Zone Information" performance class.
-   let script=r#"$rows=@(); foreach($ns in @('root/LibreHardwareMonitor','root/OpenHardwareMonitor')) {$rows += Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Where-Object {$_.SensorType -eq 'Temperature' -and $null -ne $_.Value} | ForEach-Object {"S|$($_.Name)|$([math]::Round($_.Value,1))"}}; $rows += Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | ForEach-Object {"A|$($_.InstanceName)|$([math]::Round($_.CurrentTemperature / 10 - 273.15,1))"}; $rows += Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue | Where-Object {$_.HighPrecisionTemperature -gt 0} | ForEach-Object {"A|$($_.Name)|$([math]::Round($_.HighPrecisionTemperature / 10 - 273.15,1))"}; $rows"#;
-   let mut powershell=hidden_command("powershell");powershell.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",script]);
-   if let Some(output)=command_output_timeout(powershell,Duration::from_secs(15)){
-    if output.status.success(){
-     for line in String::from_utf8_lossy(&output.stdout).lines(){
-      let mut parts=line.split('|');
-      let (Some(tag),Some(name),Some(value))=(parts.next(),parts.next(),parts.next()) else {continue};
-      let Ok(temperature)=value.trim().parse::<f32>() else {continue};
-      if !temperature.is_finite()||!(0.0..150.0).contains(&temperature){continue}
-      let acpi=tag.trim()=="A";
-      readings.push(TemperatureReading{name:if acpi{"ACPI 热区".into()}else{name.trim().into()},kind:if acpi{"motherboard".into()}else{temperature_kind(name).into()},temperature});
-     }
-    }
-   }
-  }
-  readings
- }
- static COMPONENT_TEMPERATURES:OnceLock<Mutex<Option<(Instant,Vec<TemperatureReading>)>>>=OnceLock::new();
- static TEMPERATURE_REFRESHING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
- fn refresh_component_temperatures(refresh:bool){
-  if !refresh||crate::fnmusic::music_is_playing(){return}
-  let cache=COMPONENT_TEMPERATURES.get_or_init(||Mutex::new(None));
-  let stale=cache.lock().map(|guard|guard.as_ref().is_none_or(|(when,_)|when.elapsed()>=Duration::from_secs(300))).unwrap_or(false);
-  if !stale{return}
-  if TEMPERATURE_REFRESHING.compare_exchange(false,true,std::sync::atomic::Ordering::AcqRel,std::sync::atomic::Ordering::Acquire).is_err(){return}
-  let next=collect_component_temperatures();
-  if let Ok(mut guard)=cache.lock(){*guard=Some((Instant::now(),next));}
-  TEMPERATURE_REFRESHING.store(false,std::sync::atomic::Ordering::Release);
- }
- fn collect_temperatures(gpus:&[GpuMetrics],refresh:bool)->Vec<TemperatureReading>{
-  refresh_component_temperatures(refresh);
-  let mut readings=gpus.iter().enumerate().filter_map(|(i,gpu)|gpu.temperature.filter(|v|v.is_finite()&&*v>0.0&&*v<150.0).map(|temperature|TemperatureReading{name:if gpus.len()>1{format!("GPU {}",i+1)}else{"GPU".into()},kind:"gpu".into(),temperature})).collect::<Vec<_>>();
-  // The background sampler only reuses the cached sensor snapshot; the
-  // PowerShell/WMI lookup runs on explicit metrics requests and at most every
-  // five minutes, never while music is streaming or on the two-second path.
-  let extra=COMPONENT_TEMPERATURES.get_or_init(||Mutex::new(None)).lock().ok().and_then(|guard|guard.as_ref().map(|(_,readings)|readings.clone()));
-  if let Some(extra)=extra {
-   for reading in extra {
-    if reading.kind=="gpu"&&readings.iter().any(|r|r.kind=="gpu"){continue}
-    if reading.name=="ACPI 热区"&&readings.iter().any(|r|r.kind=="motherboard"&&r.name!="ACPI 热区"){continue}
-    match readings.iter_mut().find(|r|r.kind==reading.kind){
-     Some(existing)=>if reading.temperature>existing.temperature{*existing=reading},
-     None=>readings.push(reading),
-    }
-   }
-  }
-  readings.sort_by_key(|r|match r.kind.as_str(){"cpu"=>0,"memory"=>1,"gpu"=>2,"motherboard"=>3,_=>4});
-  readings
- }
- const SENSOR_TASK:&str="XStarTemperatureSensor";
- #[derive(Clone,Serialize)]struct SensorStatus{installed:bool,running:bool,path:String}
- fn sensor_exe(app:&tauri::AppHandle)->R<PathBuf>{Ok(home(app)?.join("temperature").join("OpenHardwareMonitor_x64.exe"))}
- fn bundled_sensor(app:&tauri::AppHandle)->R<PathBuf>{
-  if let Ok(path)=app.path().resolve("resources/OpenHardwareMonitor_x64.exe",BaseDirectory::Resource){if path.is_file(){return Ok(path)}}
-  let dev=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("OpenHardwareMonitor_x64.exe");
-  if dev.is_file(){return Ok(dev)}
-  Err("安装包缺少温度组件".into())
- }
- fn sensor_running()->bool{
-  hidden_command("tasklist").args(["/FI","IMAGENAME eq OpenHardwareMonitor_x64.exe","/NH"]).output().is_ok_and(|o|String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("openhardwaremonitor"))
- }
- #[cfg(windows)]
- fn run_elevated(program:&str,parameters:&str)->R{
-  use windows::core::PCWSTR;
-  use windows::Win32::Foundation::CloseHandle;
-  use windows::Win32::System::Threading::{GetExitCodeProcess,WaitForSingleObject,INFINITE};
-  use windows::Win32::UI::Shell::{ShellExecuteExW,SHELLEXECUTEINFOW,SEE_MASK_NOCLOSEPROCESS,SEE_MASK_NOASYNC};
-  let wide=|value:&str|value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-  let verb=wide("runas");let file=wide(program);let params=wide(parameters);
-  let mut info=SHELLEXECUTEINFOW{cbSize:std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,fMask:SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC,lpVerb:PCWSTR::from_raw(verb.as_ptr()),lpFile:PCWSTR::from_raw(file.as_ptr()),lpParameters:PCWSTR::from_raw(params.as_ptr()),nShow:0,..Default::default()};
-  unsafe{ShellExecuteExW(&mut info).map_err(|e|if e.code().0 as u32==0x800704C7{"已取消管理员授权".to_string()}else{format!("无法请求管理员权限：{e}")})?;
-   WaitForSingleObject(info.hProcess,INFINITE);
-   let mut code=1u32;
-   let _=GetExitCodeProcess(info.hProcess,&mut code);
-   let _=CloseHandle(info.hProcess);
-   if code!=0{return Err("温度组件安装失败".into())}}
-  Ok(())
- }
- fn install_temperature_sensor_blocking(app:tauri::AppHandle)->R<SensorStatus>{
-  let exe=sensor_exe(&app)?;
-  if !exe.is_file(){
-   let source=bundled_sensor(&app)?;
-   if let Some(dir)=exe.parent(){fs::create_dir_all(dir).map_err(|_|"无法创建温度组件目录")?}
-   fs::copy(source,&exe).map_err(|e|format!("无法安装温度组件：{e}"))?;
-  }
-  let created=Command::new("schtasks").args(["/Query","/TN",SENSOR_TASK]).output().is_ok_and(|o|o.status.success());
-  if !created{
-   #[cfg(windows)]run_elevated("schtasks.exe",&format!("/Create /TN \"{SENSOR_TASK}\" /TR \"{}\" /SC ONLOGON /RL HIGHEST /F",exe.display()))?;
-  }
-  let started=Command::new("schtasks").args(["/Run","/TN",SENSOR_TASK]).output().is_ok_and(|o|o.status.success());
-  if !started{return Err("温度组件已安装，但无法启动，请重新登录后重试".into())}
-  Ok(SensorStatus{installed:true,running:sensor_running(),path:exe.display().to_string()})
- }
- #[tauri::command]
- async fn install_temperature_sensor(app:tauri::AppHandle)->R<SensorStatus>{
-  tauri::async_runtime::spawn_blocking(move||install_temperature_sensor_blocking(app)).await.map_err(|_|"温度组件安装任务失败".to_string())?
- }
- fn metrics_system()->&'static Mutex<System>{
-  static SYS:OnceLock<Mutex<System>>=OnceLock::new();
-  SYS.get_or_init(||Mutex::new(System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::everything()).with_memory(MemoryRefreshKind::everything()))))
- }
- fn read_metrics(refresh_temperatures:bool)->R<Metrics>{
-  let (cpu,memory_used,memory_total)={
-   let mut sys=metrics_system().lock().map_err(|_|"采样器锁定失败")?;
-   sys.refresh_cpu_usage();sys.refresh_memory();
-   let total=sys.total_memory();let used=total.saturating_sub(sys.available_memory());
-   (sys.global_cpu_usage(),used,total)
-  };
-  // Hardware queries run without holding the sysinfo lock or any cache lock.
-  let gpus=collect_gpu_metrics();
-  let temperatures=collect_temperatures(&gpus,refresh_temperatures);
-  Ok(Metrics{cpu,memory_used,memory_total,gpus,temperatures,stale:false})
- }
-#[tauri::command]
-async fn system_metrics(host:State<'_,Host>,refresh:bool)->R<Metrics>{
- drop(host.0.lock().map_err(|_|"状态锁定失败")?);
- tauri::async_runtime::spawn_blocking(move||read_metrics(refresh)).await.map_err(|_|"系统信息采样失败".to_string())?
-}
  #[tauri::command]
 fn launch_app(path:String)->R{
  let (exe,relative)=match path.as_str(){
@@ -651,6 +426,7 @@ fn main(){
  std::fs::create_dir_all(&dir).map_err(|_|"无法创建应用目录")?;let safe=std::env::args().any(|v|v=="--safe-mode");let mut st=Store::open(&dir.join("xstar.sqlite3"),safe)?;st.init_desktop()?;let is_safe=st.safe;
   let tray_enabled=!is_safe&&st.cfg.tray_dock_enabled;let dnd=st.cfg.notification_dnd;
   app.manage(Host(Mutex::new(st)));
+  let monitor_service=monitor::MonitorService::start(app.handle().clone());app.manage(monitor_service);
   notify::prepare(app.handle(),dnd);
   attention::start(app.handle().clone());
   let app_pomodoro=app.handle().clone();
@@ -689,23 +465,12 @@ fn main(){
    let _=desktop::fit(&w);
   }
  });
- let appm=app.handle().clone();
- std::thread::spawn(move || {
-  loop {
-   std::thread::sleep(Duration::from_secs(2));
-    if EXITING.load(std::sync::atomic::Ordering::Relaxed){break;}
-    let Some(w)=appm.get_webview_window("main") else {break};
-   if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) {continue}
-   let enabled=appm.state::<Host>().0.lock().is_ok_and(|s|!s.safe && s.cfg.active("monitor") && !s.cfg.hidden.iter().any(|id|id=="monitor"));
-   if !enabled {continue}
-   if let Ok(metrics)=read_metrics(false){let _=appm.emit("metrics",metrics);}
-  }
- });Ok(())})
-    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,system_metrics,install_temperature_sensor,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
+Ok(())})
+    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,monitor::monitor_subscribe,monitor::monitor_unsubscribe,monitor::monitor_sensor_status,monitor::install_temperature_sensor,monitor::set_monitor_interval,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
      power_action,schedule_shutdown,schedule_restart,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,
-  tray::tray_snapshot,tray::tray_click,tray::tray_set_pin,tray::tray_reorder_pinned,
+  tray::tray_snapshot,tray::tray_click,tray::tray_set_pin,tray::tray_reorder_pinned,tray::tray_native_popup,
   notify::notification_snapshot,notify::notification_hide,notify::notification_click,notify::notification_dismiss,notify::notification_clear,notify::notification_set_dnd,notify::notification_set_toast,notify::toast_status,notify::toast_request_access,notify::notification_dock_state,
   notification_dock::notification_dock_resize,notification_dock::notification_dock_area,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,

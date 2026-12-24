@@ -56,7 +56,7 @@ pnpm Workspace 管理前端，Cargo Workspace 管理 Rust。首版只建立实�
 
 | 插件 ID | 贡献 | 许可范围 |
 | --- | --- | --- |
-| `xstar.monitor` | `widget:monitor.v1` | 仅 CPU 和内存聚合值、自己的布局 |
+| `xstar.monitor` | `widget:monitor.v1` | CPU、内存、GPU、磁盘、网络与可选温度，最近 2 分钟历史曲线，自己的布局 |
 | `xstar.dock` | `dock:launcher.v1` | 管理自己的布局和已固定条目，仅启动用户选定的应用 |
 | `xstar.ai` | `panel:projects.v1`、托盘最近项 | 选择项目、管理最近记录、请求启动已启用适配器 |
 | `xstar.opencode`、`xstar.codex` | `ai-provider`，分别绑定固定工具类型 | 各自获准的程序路径及已确认的项目组合；均依赖 `xstar.ai` |

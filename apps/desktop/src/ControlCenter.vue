@@ -10,14 +10,14 @@ type WallpaperItem={id:string;name:string;src:string;path:string;missing:boolean
 type WallpaperFolder={id:string;name:string;path:string;missing:boolean;items:WallpaperItem[]}
 type WallpaperLibrary={singles:WallpaperItem[];folders:WallpaperFolder[]}
 const props=defineProps<{
-  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
+  page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;interval:number;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
   keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean;initialTab?:string
 }>()
 const emit=defineEmits<{
   plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[];winDAppDesktop:[];hideNativeTaskbar:[]
-   system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group',index?:string];exitSafe:[]
+   system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group'|'metrics',index?:string];interval:[seconds:number];exitSafe:[]
 }>()
-const categories={desktop:['桌面与外观',Monitor],wallpapers:['壁纸管理',ImageIcon],dock:['Dock 与任务栏',PanelBottom],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
+const categories={desktop:['桌面与外观',Monitor],wallpapers:['壁纸管理',ImageIcon],dock:['Dock 与任务栏',PanelBottom],monitor:['资源监控',Activity],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
 const initialTab=props.safe?'system':(props.initialTab&&props.initialTab in categories?props.initialTab as keyof typeof categories:'desktop')
 const tab=ref<keyof typeof categories>(initialTab)
 const modes={desktop:['完整桌面','显示壁纸、组件和 Windows 桌面文件。'],wallpaper:['壁纸和组件','只显示壁纸和组件，保留分组中的文件。'],widgets:['透明组件','使用 Windows 桌面，空白区域可点击穿透。']}
@@ -250,6 +250,20 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
           <button @click="emit('system','notifications')"><Bell/>通知中心<ChevronRight/></button>
         </div>
       </template>
+      <template v-else-if="tab==='monitor'">
+        <div class="pref-label">刷新间隔</div>
+        <div class="pref-box monitor-intervals" role="group" aria-label="系统资源刷新间隔">
+          <button v-for="seconds in [1,2,5]" :key="seconds" type="button" :aria-pressed="interval===seconds" @click="emit('interval',seconds)">
+            <Activity/>每 {{seconds}} 秒刷新
+          </button>
+        </div>
+        <p>刷新越快，曲线越细腻；后台只会在桌面卡片或资源详情页正在显示时采样，隐藏后自动停止。</p>
+        <div class="pref-label">传感器与温度</div>
+        <div class="pref-box">
+          <button type="button" @click="emit('page','metrics')"><Activity/>打开系统资源与温度组件<ChevronRight/></button>
+        </div>
+        <p>CPU、主板、内存和硬盘温度需要可选的温度组件。可在资源详情页的“温度”标签中查看状态并安装，安装时需管理员授权一次，并会一并安装 PawnIO 只读硬件访问驱动。</p>
+      </template>
       <template v-else-if="tab==='keys'">
         <div class="pref-box"><button role="switch" :aria-checked="keys" :disabled="busy" @click="emit('keys')">全局快捷键<i class="switch-track"/></button></div>
         <div class="pref-label">键盘组合</div>
@@ -304,6 +318,7 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
 .pref-box>*{display:flex;align-items:center;justify-content:start;width:100%;min-height:52px;padding:12px;gap:12px}
 .pref-box>*+*{border-top:1px solid var(--org-line);border-radius:0}
 .pref-box svg:first-child{color:var(--org-accent)}.pref-box kbd{font-size:12px}
+.monitor-intervals button svg{margin-left:0!important;width:16px;height:16px;color:var(--org-accent)}
 .mode-picker{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
 .mode-picker button{flex-direction:column;padding:5px 5px 10px;border:1px solid var(--org-line);font-size:13px;border-radius:14px;background:var(--surface)}
 .mode-picker button[aria-pressed=true]{border-color:var(--org-accent)}

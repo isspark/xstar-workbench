@@ -258,10 +258,14 @@ async fn proxy_stream(mut stream: TcpStream, method: String, range: Option<Strin
         loop {
             match tokio::time::timeout(Duration::from_secs(30), body.next()).await {
                 Ok(Some(Ok(chunk))) => {
-                    // Bound writes to the audio element too: a stalled/closed
-                    // client must never pin a runtime worker forever.
-                    let write = tokio::time::timeout(Duration::from_secs(20), stream.write_all(&chunk)).await;
-                    if !matches!(write, Ok(Ok(()))) { return Some(()); }
+                    // Media elements deliberately stop reading once their
+                    // look-ahead buffer is full (Chromium's audio buffer keeps
+                    // roughly 1 MB of cushion, which is >20 s for lower-bitrate
+                    // tracks). Do not treat that normal backpressure as a dead
+                    // connection: the write simply waits here until playback
+                    // drains the buffer. If the client really cancels the
+                    // request, writing to its closed socket errors immediately.
+                    if stream.write_all(&chunk).await.is_err() { return Some(()); }
                 }
                 _ => break,
             }

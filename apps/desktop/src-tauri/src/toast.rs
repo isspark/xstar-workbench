@@ -2,10 +2,13 @@
 //!
 //! Unpackaged desktop apps can read and dismiss notifications after the user
 //! grants notification access. `NotificationChanged` needs package identity
-//! (it fails with 0x80070490 here), so this module polls the notification
-//! store and only reads new ids. While XStar displays the popups itself it can
-//! switch off Windows' own toast banners globally; the original value is
-//! backed up and restored on exit or on the next start after a crash.
+//! (it fails with 0x80070490 here), and polling `GetNotificationsAsync` makes
+//! WPN rewrite its handler rows (tens of MB/s to `wpndatabase.db-wal`) while
+//! any toast exists, so the toast list is read directly from the read-only
+//! SQLite store instead. Dismissal still goes through `RemoveNotification`,
+//! which only runs on an explicit user action. While XStar displays the popups
+//! itself it can switch off Windows' own toast banners globally; the original
+//! value is backed up and restored on exit or on the next start after a crash.
 
 use crate::store::Host;
 use serde::Serialize;
@@ -187,8 +190,8 @@ pub fn shutdown() {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use std::path::Path;
     use windows::{
-        UI::Notifications::{KnownNotificationBindings, UserNotification},
         Win32::{
             Foundation::ERROR_SUCCESS,
             System::Registry::{
@@ -338,73 +341,101 @@ mod platform {
         clear_backup();
     }
 
-    pub fn extract(notification: &UserNotification) -> Option<(u32, crate::notify::NotificationItem)> {
-        let id = notification.Id().ok()?;
-        let app_info = notification.AppInfo().ok();
-        let app_id = app_info
-            .as_ref()
-            .and_then(|info| info.AppUserModelId().ok())
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        let app = app_info
-            .as_ref()
-            .and_then(|info| info.DisplayInfo().ok())
-            .and_then(|info| info.DisplayName().ok())
-            .map(|value| value.to_string())
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| app_id.clone());
-        let mut texts: Vec<String> = Vec::new();
-        if let Ok(template) = KnownNotificationBindings::ToastGeneric() {
-            if let Ok(binding) = notification
-                .Notification()
-                .and_then(|value| value.Visual())
-                .and_then(|visual| visual.GetBinding(&template))
-            {
-                if let Ok(elements) = binding.GetTextElements() {
-                    if let Ok(size) = elements.Size() {
-                        for index in 0..size {
-                            if let Ok(element) = elements.GetAt(index) {
-                                if let Ok(text) = element.Text() {
-                                    let text = text.to_string();
-                                    if !text.trim().is_empty() {
-                                        texts.push(text);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    pub(super) struct ToastEntry {
+        pub id: u32,
+        pub app_id: String,
+        pub app: String,
+        pub title: String,
+        pub body: String,
+    }
+
+    pub(super) fn read_toasts() -> Result<Vec<ToastEntry>, String> {
+        let path = std::env::var_os("LOCALAPPDATA")
+            .map(|base| Path::new(&base).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
+            .ok_or_else(|| "无法定位 Windows 通知数据库".to_string())?;
+        read_toasts_from(&path)
+    }
+
+    /// Readers never block or write WPN's WAL: opening the store read-only
+    /// lets SQLite read the latest committed frames while the service keeps
+    /// writing, and avoids the WinRT enumeration that rewrites handler rows.
+    pub(super) fn read_toasts_from(path: &Path) -> Result<Vec<ToastEntry>, String> {
+        use rusqlite::{types::ValueRef, Connection, OpenFlags};
+        if !path.is_file() {
+            return Ok(Vec::new());
         }
-        let title = texts.first().cloned().unwrap_or_else(|| app.clone());
-        let body = if texts.len() > 1 {
-            texts[1..].join("\n")
-        } else {
-            String::new()
-        };
-        let icon = crate::tray::icon_for_app(&app_id, &app)
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| format!("无法读取通知数据库: {error}"))?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+        let mut stmt = conn
+            .prepare(
+                "SELECT n.Id, h.PrimaryId, n.Payload, \
+                        COALESCE((SELECT a.AssetValue FROM HandlerAssets a \
+                                  WHERE a.HandlerId = h.RecordId AND a.AssetKey = 'DisplayName' \
+                                  LIMIT 1), '') \
+                 FROM Notification n \
+                 JOIN NotificationHandler h ON h.RecordId = n.HandlerId \
+                 WHERE n.Type = 'toast' \
+                 ORDER BY n.\"Order\"",
+            )
+            .map_err(|error| format!("无法查询通知数据库: {error}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id = row.get::<_, i64>(0)?.max(0) as u32;
+                let app_id = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+                let payload = match row.get_ref(2)? {
+                    ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                    ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                    _ => String::new(),
+                };
+                let display = row.get::<_, Option<String>>(3)?.unwrap_or_default();
+                Ok((id, app_id, payload, display))
+            })
+            .map_err(|error| format!("无法查询通知数据库: {error}"))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (id, app_id, payload, display) = row.map_err(|error| error.to_string())?;
+            let app = if display.trim().is_empty() {
+                app_id.clone()
+            } else {
+                display
+            };
+            let texts = super::toast_texts(&payload);
+            let title = texts.first().cloned().unwrap_or_else(|| app.clone());
+            let body = if texts.len() > 1 {
+                texts[1..].join("\n")
+            } else {
+                String::new()
+            };
+            entries.push(ToastEntry { id, app_id, app, title, body });
+        }
+        Ok(entries)
+    }
+
+    pub(super) fn into_item(entry: ToastEntry) -> crate::notify::NotificationItem {
+        let icon = crate::tray::icon_for_app(&entry.app_id, &entry.app)
             .or_else(|| {
-                std::path::Path::new(&app_id)
+                Path::new(&entry.app_id)
                     .is_file()
-                    .then(|| crate::tasks::win::icon_from_path(&app_id))
+                    .then(|| crate::tasks::win::icon_from_path(&entry.app_id))
                     .flatten()
             })
             .unwrap_or_default();
-        Some((
-            id,
-            crate::notify::NotificationItem {
-                id: String::new(),
-                source: "toast".into(),
-                app,
-                app_id,
-                title,
-                body,
-                icon,
-                level: "info".into(),
-                created: crate::notify::now_ms(),
-                silent: false,
-            },
-        ))
+        crate::notify::NotificationItem {
+            id: String::new(),
+            source: "toast".into(),
+            app: entry.app,
+            app_id: entry.app_id,
+            title: entry.title,
+            body: entry.body,
+            icon,
+            level: "info".into(),
+            created: crate::notify::now_ms(),
+            silent: false,
+        }
     }
 }
 
@@ -470,32 +501,118 @@ fn check_access(force: bool) -> u8 {
 }
 
 #[cfg(windows)]
+fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
+    let haystack = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[cfg(windows)]
+fn decode_xml_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        let Some(end) = after.find(';') else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..end];
+        let decoded = match entity {
+            "amp" => Some('&'.to_string()),
+            "lt" => Some('<'.to_string()),
+            "gt" => Some('>'.to_string()),
+            "quot" => Some('"'.to_string()),
+            "apos" => Some('\''.to_string()),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => u32::from_str_radix(&entity[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|value| value.to_string()),
+            _ if entity.starts_with('#') => entity[1..]
+                .parse::<u32>()
+                .ok()
+                .and_then(char::from_u32)
+                .map(|value| value.to_string()),
+            _ => None,
+        };
+        match decoded {
+            Some(value) => out.push_str(&value),
+            None => {
+                out.push('&');
+                out.push_str(entity);
+                out.push(';');
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extracts `<text>` elements in document order from a toast payload, matching
+/// the ordered text list the notification binding used to provide.
+#[cfg(windows)]
+fn toast_texts(payload: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut rest = payload;
+    while let Some(start) = find_ignore_case(rest, "<text") {
+        let after_name = &rest[start + 5..];
+        let Some(next) = after_name.as_bytes().first().copied() else {
+            break;
+        };
+        if !(next.is_ascii_whitespace() || next == b'>' || next == b'/') {
+            rest = after_name;
+            continue;
+        }
+        let Some(open_end) = after_name.find('>') else {
+            break;
+        };
+        let self_closing = after_name[..open_end].trim_end().ends_with('/');
+        let after_open = &after_name[open_end + 1..];
+        if self_closing {
+            rest = after_open;
+            continue;
+        }
+        let Some(close) = find_ignore_case(after_open, "</text>") else {
+            break;
+        };
+        let raw = after_open[..close].trim();
+        let value = if let Some(inner) = raw
+            .strip_prefix("<![CDATA[")
+            .and_then(|value| value.strip_suffix("]]>"))
+        {
+            inner.to_string()
+        } else {
+            decode_xml_text(raw)
+        };
+        if !value.trim().is_empty() {
+            texts.push(value);
+        }
+        rest = &after_open[close + "</text>".len()..];
+    }
+    texts
+}
+
+#[cfg(windows)]
 fn poll_once(seen: &mut HashSet<u32>, baseline: &mut bool) -> Result<usize, String> {
-    use windows::UI::Notifications::{Management::UserNotificationListener, NotificationKinds};
-    let listener = match UserNotificationListener::Current() {
-        Ok(listener) => listener,
-        Err(error) => return Err(error.message().to_string()),
-    };
-    let list = listener
-        .GetNotificationsAsync(NotificationKinds::Toast)
-        .and_then(|operation| operation.join())
-        .map_err(|error| error.message().to_string())?;
-    let size = list.Size().map_err(|error| error.message().to_string())?;
+    let entries = platform::read_toasts()?;
     let mut ids: Vec<u32> = Vec::new();
     let mut fresh: Vec<(u32, crate::notify::NotificationItem)> = Vec::new();
-    for index in 0..size {
-        let notification = match list.GetAt(index) {
-            Ok(notification) => notification,
-            Err(_) => continue,
-        };
-        let Ok(id) = notification.Id() else { continue };
+    for entry in entries {
+        let id = entry.id;
         ids.push(id);
         if *baseline || seen.contains(&id) {
             continue;
         }
-        if let Some(item) = platform::extract(&notification) {
-            fresh.push(item);
-        }
+        let item = platform::into_item(entry);
+        fresh.push((id, item));
     }
     if *baseline {
         *baseline = false;
@@ -619,33 +736,88 @@ mod tests {
     #[test]
     #[ignore = "reads the live Windows notification store; run with --ignored"]
     fn notification_store_is_readable() {
-        use windows::UI::Notifications::{Management::UserNotificationListener, NotificationKinds};
-        let listener = UserNotificationListener::Current().expect("listener available");
-        let list = listener
-            .GetNotificationsAsync(NotificationKinds::Toast)
-            .expect("operation")
-            .join()
-            .expect("notification list");
-        let size = list.Size().expect("size");
-        eprintln!("toast count = {size}");
-        for index in 0..size {
-            if let Ok(notification) = list.GetAt(index) {
-                if let Some((id, item)) = platform::extract(&notification) {
-                    eprintln!(
-                        "toast id={id} app={:?} app_id={:?} title={:?} body={:?} icon_len={}",
-                        item.app,
-                        item.app_id,
-                        item.title,
-                        item.body,
-                        item.icon.len()
-                    );
-                    if item.title == "XStar Toast Test" {
-                        let _ = listener.RemoveNotification(id);
-                        eprintln!("removed test toast {id}");
-                    }
-                }
+        let list = platform::read_toasts().expect("notification store");
+        eprintln!("toast count = {}", list.len());
+        for entry in list {
+            eprintln!(
+                "toast id={} app={:?} app_id={:?} title={:?} body={:?}",
+                entry.id, entry.app, entry.app_id, entry.title, entry.body
+            );
+            if entry.title == "XStar Toast Test" {
+                remove(entry.id);
+                eprintln!("removed test toast {}", entry.id);
             }
         }
+    }
+
+    #[test]
+    fn toast_texts_parses_generic_legacy_and_entities() {
+        let generic = r#"<toast><visual><binding template="ToastGeneric"><text>标题 &amp; 1</text><text>正文 &lt;A&gt;</text><text>   </text></binding></visual><actions><action content="操作" arguments="x"/></actions></toast>"#;
+        assert_eq!(toast_texts(generic), vec!["标题 & 1".to_string(), "正文 <A>".to_string()]);
+        let legacy = r#"<toast><visual><binding template="ToastText02"><text id="1">任务完成</text><text id="2">&#x4E2D;&#25991;</text></binding></visual></toast>"#;
+        assert_eq!(toast_texts(legacy), vec!["任务完成".to_string(), "中文".to_string()]);
+        let cdata = r#"<toast><visual><binding template="ToastGeneric"><text><![CDATA[<raw> & stuff]]></text></binding></visual></toast>"#;
+        assert_eq!(toast_texts(cdata), vec!["<raw> & stuff".to_string()]);
+        assert!(toast_texts("").is_empty());
+    }
+
+    #[test]
+    fn read_toasts_reads_committed_wal_frames_readonly() {
+        use rusqlite::Connection;
+        let path = std::env::temp_dir().join(format!(
+            "xstar-toast-test-{}-{}.db",
+            std::process::id(),
+            crate::notify::now_ms()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let writer = Connection::open(&path).expect("open temp db");
+            writer.pragma_update(None, "journal_mode", "WAL").expect("wal mode");
+            writer
+                .execute_batch(
+                    "CREATE TABLE Notification(\"Order\" INTEGER, Id INTEGER, HandlerId INTEGER, Type TEXT, Payload BLOB);
+                     CREATE TABLE NotificationHandler(RecordId INTEGER, PrimaryId TEXT, HandlerType TEXT, ModifiedTime TEXT);
+                     CREATE TABLE HandlerAssets(HandlerId INTEGER, AssetKey TEXT, AssetValue TEXT);",
+                )
+                .expect("schema");
+            writer
+                .execute(
+                    "INSERT INTO NotificationHandler VALUES (7, 'ByteDance.TraeCN', 'app:desktop', '2026-12-24 05:12:54')",
+                    [],
+                )
+                .expect("handler");
+            writer
+                .execute(
+                    "INSERT INTO HandlerAssets VALUES (7, 'DisplayName', 'Trae CN')",
+                    [],
+                )
+                .expect("asset");
+            writer
+                .execute(
+                    "INSERT INTO Notification VALUES (1, 57311, 7, 'toast', ?1)",
+                    rusqlite::params![
+                        b"<toast><visual><binding template=\"ToastGeneric\"><text>Done</text><text>body &amp; more</text></binding></visual></toast>".as_slice()
+                    ],
+                )
+                .expect("toast");
+            writer
+                .execute(
+                    "INSERT INTO Notification VALUES (2, 57312, 7, 'tile', ?1)",
+                    rusqlite::params![b"<tile/>".as_slice()],
+                )
+                .expect("tile");
+            let entries = platform::read_toasts_from(&path).expect("read via wal");
+            assert_eq!(entries.len(), 1);
+            let entry = &entries[0];
+            assert_eq!(entry.id, 57311);
+            assert_eq!(entry.app_id, "ByteDance.TraeCN");
+            assert_eq!(entry.app, "Trae CN");
+            assert_eq!(entry.title, "Done");
+            assert_eq!(entry.body, "body & more");
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 
     #[test]

@@ -38,6 +38,8 @@ let trayTimer=0,resizeTimer=0,resizeFrame=0,observer:ResizeObserver|undefined
 let initialized=false,lastSize=''
 let trayHoverShow=0,trayHideTimer=0,popupShown=false,popupSeq=0,popupTrayId=''
 let popupNode:HTMLElement|null=null
+let nativeTrayId=''
+let nativePopupSeq=0
 let suppressClick=false
 type DockDrag={pointerId:number;node:HTMLElement;finish:()=>Promise<void>}
 let dragState:DockDrag|undefined
@@ -189,13 +191,37 @@ async function showTrayPopup(item:TrayIcon,node:HTMLElement){
     else if(!popupShown)void invoke('dock_popup_hide').catch(()=>{})
   }catch{/* Hover details are optional; never cover the tray icons with an error. */}
 }
+function closeNativeTrayPopup(){
+  nativePopupSeq++
+  if(!nativeTrayId)return
+  nativeTrayId=''
+  void invoke('tray_native_popup',{id:'',open:false}).catch(()=>{})
+}
 function hideTrayPopup(force=false){
   if(trayHoverShow){window.clearTimeout(trayHoverShow);trayHoverShow=0}
-  if(!popupShown){popupSeq++;return}
+  if(!popupShown){popupSeq++;if(force)closeNativeTrayPopup();return}
   if(!force&&popupHeld.value)return
   popupSeq++
   popupShown=false;popupTrayId='';popupNode=null
   void invoke('dock_popup_hide').catch(()=>{})
+  if(force)closeNativeTrayPopup()
+}
+async function tryNativeTrayPopup(item:TrayIcon,node:HTMLElement){
+  if(trayNotes(item).length)return false
+  const anchor=await trayPopupAnchor(node)
+  if(!anchor)return false
+  const seq=++nativePopupSeq
+  try{
+    const shown=await invoke<boolean>('tray_native_popup',{id:item.id,open:true,anchor})
+    if(!shown)return false
+    const stillHovering=seq===nativePopupSeq&&hoveredTrayId.value===item.id&&!panelOpen.value
+    if(!stillHovering){
+      void invoke('tray_native_popup',{id:item.id,open:false}).catch(()=>{})
+      return false
+    }
+    nativeTrayId=item.id
+    return true
+  }catch{return false}
 }
 function cancelTrayHide(){
   if(trayHideTimer){window.clearTimeout(trayHideTimer);trayHideTimer=0}
@@ -203,10 +229,13 @@ function cancelTrayHide(){
 function trayHover(event:MouseEvent,item:TrayIcon){
   if(panelOpen.value||reorderKey.value)return
   cancelTrayHide()
+  if(nativeTrayId&&nativeTrayId!==item.id)closeNativeTrayPopup()
   hoveredTrayId.value=item.id
+  if(nativeTrayId===item.id)return
   if(trayHoverShow){window.clearTimeout(trayHoverShow);trayHoverShow=0}
   if(!hasTrayHover(item)){
     if(popupShown)hideTrayPopup(true)
+    else closeNativeTrayPopup()
     return
   }
   const node=event.currentTarget as HTMLElement
@@ -215,6 +244,18 @@ function trayHover(event:MouseEvent,item:TrayIcon){
     if(hoveredTrayId.value!==item.id||panelOpen.value)return
     const current=tray.value.find(row=>row.id===item.id)
     if(!current||!hasTrayHover(current))return
+    if(!trayNotes(current).length){
+      if(popupShown)hideTrayPopup(true)
+      void (async()=>{
+        const shown=await tryNativeTrayPopup(current,node)
+        if(shown)return
+        if(hoveredTrayId.value!==current.id||panelOpen.value)return
+        const latest=tray.value.find(row=>row.id===current.id)
+        if(!latest||!hasTrayHover(latest))return
+        void showTrayPopup(latest,node)
+      })()
+      return
+    }
     void showTrayPopup(current,node)
   },80)
 }
@@ -229,6 +270,11 @@ function trayLeave(){
   },220)
 }
 function refreshTrayPopup(){
+  if(nativeTrayId){
+    const item=tray.value.find(row=>row.id===nativeTrayId)
+    if(!item||!hasTrayHover(item))closeNativeTrayPopup()
+    return
+  }
   if(!popupShown||!popupTrayId)return
   const item=tray.value.find(row=>row.id===popupTrayId)
   if(!item||!hasTrayHover(item)||!popupNode?.isConnected){
@@ -564,6 +610,10 @@ onMounted(async()=>{
     cancelTrayHide()
     if(trayHoverShow){window.clearTimeout(trayHoverShow);trayHoverShow=0}
     hoveredTrayId.value=''
+  }))
+  stops.push(await listen<{id?:string}>('tray-native-popup-hidden',event=>{
+    const id=event.payload?.id
+    if(!id||id===nativeTrayId)nativeTrayId=''
   }))
   stops.push(await listen<{hold?:boolean;owner?:string|null}>('dock-popup-hold',event=>{
     const owner=event.payload?.owner

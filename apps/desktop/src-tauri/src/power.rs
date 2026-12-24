@@ -2,6 +2,12 @@
 //! throttling while music playback is active. WebView2 runs audio, rendering
 //! and streaming in child processes; EcoQoS can throttle them when the host
 //! window is hidden, occluded or unfocused, which causes audible crackle.
+//!
+//! Windows 11 also throttles high-resolution timers for occluded/minimized
+//! windows (`PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`), even when the
+//! browser's own occlusion tracking is disabled. The XStar desktop is normally
+//! covered by other apps, so its WebView2 audio timer gets starved unless that
+//! bit is explicitly cleared for the whole process tree as well.
 
 #[cfg(windows)]
 pub fn disable_process_tree_power_throttling() {
@@ -11,8 +17,8 @@ pub fn disable_process_tree_power_throttling() {
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_INFORMATION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
     };
 
     let root = std::process::id();
@@ -47,7 +53,10 @@ pub fn disable_process_tree_power_throttling() {
         }
         let state = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            // StateMask 0 disables both: EcoQoS execution-speed throttling and
+            // Windows 11's occlusion timer-resolution throttling.
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
             StateMask: 0,
         };
         for pid in targets {
