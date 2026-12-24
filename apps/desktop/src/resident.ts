@@ -3,7 +3,7 @@ import {listen} from '@tauri-apps/api/event'
 import {onUnmounted, ref} from 'vue'
 
 type Rect = [number,number,number,number,number]
-const selectors = '#clock time, #date, #desk section, #desk footer, #desk .fallback, #desk .todo-desk-add, #desk .todo-modals-root .modal-backdrop, output:not(:empty)'
+const selectors = '#clock time, #date, #desk section, #desk footer, #desk .fallback, #desk .todo-desk-add, #desk .todo-modals-root .modal-backdrop, output:not(:empty), .desktop-card-menu'
 
 function widgetRects():Rect[] {
   const scale = window.devicePixelRatio
@@ -62,6 +62,9 @@ export function useResident(openSettings:()=>void, report:(e:unknown)=>void) {
         [...r.addedNodes,...r.removedNodes].some(n=>n instanceof Element && (n.matches(selectors)||n.querySelector(selectors)))))) observeWidgets()
     else schedule()
   })
+  const overlays = new MutationObserver(records=>{
+    if(records.some(r=>[...r.addedNodes,...r.removedNodes].some(n=>n instanceof Element && (n.matches('.desktop-card-menu')||!!n.querySelector('.desktop-card-menu'))))) schedule()
+  })
   function applyMode(value:DesktopMode){
     mode.value=value
     document.body.classList.toggle('widgets-only',value==='widgets')
@@ -84,6 +87,7 @@ export function useResident(openSettings:()=>void, report:(e:unknown)=>void) {
     changes.observe(document.querySelector('#desk')!,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style']})
     changes.observe(document.querySelector('output')!,{childList:true})
     dialogs.observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']})
+    overlays.observe(document.body,{childList:true})
     window.addEventListener('resize',schedule)
     window.addEventListener('scroll',schedule,true)
     // Hidden WebViews may defer requestAnimationFrame until after show().
@@ -97,7 +101,7 @@ export function useResident(openSettings:()=>void, report:(e:unknown)=>void) {
     stopSwitch=await listen('desktop-switch',()=>setMode(mode.value==='desktop'?'widgets':'desktop'))
   }
   onUnmounted(()=>{
-    sizes.disconnect(); changes.disconnect(); dialogs.disconnect(); stop?.(); stopSwitch?.(); cancelAnimationFrame(frame)
+    sizes.disconnect(); changes.disconnect(); dialogs.disconnect(); overlays.disconnect(); stop?.(); stopSwitch?.(); cancelAnimationFrame(frame)
     window.removeEventListener('resize',schedule)
     window.removeEventListener('scroll',schedule,true)
   })

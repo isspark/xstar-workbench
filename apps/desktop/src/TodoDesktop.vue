@@ -1,26 +1,29 @@
 <script setup lang="ts">
-import {onMounted, onUnmounted, ref} from 'vue'
+import {computed, onMounted, onUnmounted, reactive, ref} from 'vue'
 import {
-  ArrowUpRight, CalendarDays, Check, Columns3, Flag, GripVertical, LayoutGrid,
+  ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, Columns3, Flag, GripVertical, LayoutGrid,
   Plus, Settings2, SquareCheck,
 } from 'lucide-vue-next'
 import TodoModals from './TodoModals.vue'
 import {
-  CARD_MIN_SIZE, clampAllWidgets, columnTasks, dueInfo, dueTextShort, fmtDate,
-  isTaskDone, priorityLabel, projectById, sortWidgetTasks, statusOf, useTodo,
-  type TodoTask, type TodoWidget,
+  CARD_MIN_SIZE, clampAllWidgets, columnTasks, describeWidget, dueInfo, dueTextShort, fmtDate,
+  isTaskDone, priorityLabel, projectById, sortWidgetTasks, statusOf, toISO, todayISO, useTodo,
+  type TodoCalendarRange, type TodoTask, type TodoWidget,
 } from './todo'
 
 declare function toast(message: string): void
 
 const props = defineProps<{quiet: boolean}>()
-const emit = defineEmits<{openPage: [index: string]}>()
+const emit = defineEmits<{
+  openPage: [index: string]
+  cardMenu: [payload: {id: string; title: string; x: number; y: number}]
+}>()
 
 const todo = useTodo()
 const {
   data, loaded, loadTodo, saveTodo, bringCardToFront, toggleTask, openTaskEditor,
   moveTask, openCardManager, prepareOpenCard,
-  widgetById,
+  widgetById, setCardRange,
 } = todo
 
 const loadError = ref('')
@@ -250,6 +253,107 @@ function openCard(card: TodoWidget) {
   if (route) emit('openPage', route)
 }
 
+/* ============================================================
+ * 日历卡片
+ * ============================================================ */
+const weekdayLabels = ['一', '二', '三', '四', '五', '六', '日']
+const calendarAnchors = reactive<Record<string, Date>>({})
+type CalendarDayView = {
+  iso: string; dayNum: number; weekday: string; other: boolean; today: boolean; weekend: boolean;
+  tasks: TodoTask[]; more: number;
+}
+type CalendarView = {range: TodoCalendarRange; label: string; days: CalendarDayView[]}
+function calendarRange(card: TodoWidget): TodoCalendarRange {
+  return card.type === 'calendar' && card.range === 'week' ? 'week' : 'month'
+}
+function calendarAnchor(card: TodoWidget) {
+  return calendarAnchors[card.id] instanceof Date ? calendarAnchors[card.id] : new Date()
+}
+function calendarScopeName(card: TodoWidget) {
+  return card.projectId !== 'all' ? (projectById(card.projectId)?.name || '全部项目') : '全部项目'
+}
+function buildCalendarView(card: TodoWidget): CalendarView {
+  const range = calendarRange(card)
+  const anchor = calendarAnchor(card)
+  const year = anchor.getFullYear(), month = anchor.getMonth(), date = anchor.getDate()
+  const today = todayISO()
+  const dates: Date[] = []
+  let label = ''
+  if (range === 'month') {
+    const first = new Date(year, month, 1)
+    const offset = (first.getDay() + 6) % 7
+    const daysInMonth = new Date(year, month + 1, 0).getDate()
+    const cells = Math.ceil((offset + daysInMonth) / 7) * 7
+    for (let i = 0; i < cells; i++) dates.push(new Date(year, month, 1 - offset + i))
+    label = `${year}年${month + 1}月`
+  } else {
+    const base = new Date(year, month, date)
+    const offset = (base.getDay() + 6) % 7
+    const start = new Date(year, month, date - offset)
+    for (let i = 0; i < 7; i++) dates.push(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i))
+    const end = dates[6]
+    label = start.getFullYear() !== end.getFullYear()
+      ? `${start.getFullYear()}年${start.getMonth() + 1}月${start.getDate()}日 - ${end.getFullYear()}年${end.getMonth() + 1}月${end.getDate()}日`
+      : start.getMonth() !== end.getMonth()
+        ? `${start.getMonth() + 1}月${start.getDate()}日 - ${end.getMonth() + 1}月${end.getDate()}日`
+        : `${start.getMonth() + 1}月${start.getDate()}日 - ${end.getDate()}日`
+  }
+  const byDate = new Map<string, TodoTask[]>()
+  for (const task of data.todos) {
+    if (!task.dueDate) continue
+    if (card.projectId !== 'all' && task.projectId !== card.projectId) continue
+    if (!byDate.has(task.dueDate)) byDate.set(task.dueDate, [])
+    byDate.get(task.dueDate)!.push(task)
+  }
+  for (const list of byDate.values()) {
+    list.sort((a, b) => {
+      const ad = isTaskDone(a) ? 1 : 0, bd = isTaskDone(b) ? 1 : 0
+      if (ad !== bd) return ad - bd
+      return sortWidgetTasks(a, b)
+    })
+  }
+  const maxTasks = range === 'week' ? 6 : 3
+  return {
+    range,
+    label,
+    days: dates.map((day, index) => {
+      const iso = toISO(day)
+      const tasks = byDate.get(iso) || []
+      return {
+        iso,
+        dayNum: day.getDate(),
+        weekday: weekdayLabels[index % 7],
+        other: range === 'month' && day.getMonth() !== month,
+        today: iso === today,
+        weekend: (day.getDay() + 6) % 7 >= 5,
+        tasks: tasks.slice(0, maxTasks),
+        more: Math.max(0, tasks.length - maxTasks),
+      }
+    }),
+  }
+}
+const calendarViews = computed<Record<string, CalendarView>>(() => {
+  const views: Record<string, CalendarView> = {}
+  for (const card of data.widgets) if (card.type === 'calendar') views[card.id] = buildCalendarView(card)
+  return views
+})
+function moveCalendar(card: TodoWidget, step: number) {
+  const anchor = calendarAnchor(card)
+  calendarAnchors[card.id] = calendarRange(card) === 'week'
+    ? new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + step * 7)
+    : new Date(anchor.getFullYear(), anchor.getMonth() + step, 1)
+}
+function resetCalendar(card: TodoWidget) {
+  calendarAnchors[card.id] = new Date()
+}
+function changeCalendarRange(card: TodoWidget, range: TodoCalendarRange) {
+  setCardRange(range, card.id)
+}
+function openDayTask(card: TodoWidget, iso: string) {
+  const projectId = card.projectId !== 'all' && projectById(card.projectId) ? card.projectId : 'inbox'
+  openTaskEditor(null, {dueDate: iso, projectId})
+}
+
 onUnmounted(() => {
   window.removeEventListener('resize', onWindowResize)
   clearTimeout(resizeTimer)
@@ -292,8 +396,9 @@ function endCardDragCleanup() {
           ]"
           :style="cardStyle(card)"
           :data-widget-card="card.id"
-          :aria-label="card.type === 'board' ? `${projectById(card.projectId)?.name || '项目'}泳道卡片` : '桌面待办列表卡片'"
+          :aria-label="card.type === 'board' ? `${projectById(card.projectId)?.name || '项目'}泳道卡片` : card.type === 'calendar' ? '桌面待办日历卡片' : '桌面待办列表卡片'"
           @pointerdown="onCardPointerDown($event, card)"
+          @contextmenu.prevent.stop="emit('cardMenu', {id: card.id, title: describeWidget(card).title, x: $event.clientX, y: $event.clientY})"
         >
           <template v-if="card.type === 'list'">
             <header class="widget-head" title="按住标题栏拖动卡片">
@@ -332,7 +437,7 @@ function endCardDragCleanup() {
             <button type="button" class="card-grip" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
           </template>
 
-          <template v-else>
+          <template v-else-if="card.type === 'board'">
             <header class="widget-head" title="按住标题栏拖动卡片">
               <div class="widget-title">
                 <span class="icon-badge board"><Columns3/></span>
@@ -385,6 +490,61 @@ function endCardDragCleanup() {
                     <span class="task-grip" aria-hidden="true"><GripVertical/></span>
                   </article>
                   <div v-if="!boardTasks(card.projectId, status.id).length" class="col-empty">{{ status.isDone ? '暂无' : '暂无任务' }}</div>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="card-grip" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
+          </template>
+
+          <template v-else>
+            <header class="widget-head" title="按住标题栏拖动卡片">
+              <div class="widget-title">
+                <span class="icon-badge board"><CalendarDays/></span>
+                <h3>待办日历</h3>
+                <p>{{ calendarScopeName(card) }} · {{ calendarViews[card.id]?.range === 'week' ? '周视图' : '月视图' }}</p>
+              </div>
+              <div class="widget-actions">
+                <button type="button" class="icon-btn" title="打开完整日历" aria-label="打开完整日历" @click="openCard(card)"><ArrowUpRight/></button>
+                <button type="button" class="icon-btn" title="卡片设置" aria-label="卡片设置" @click="openCardManager(card.id)"><Settings2/></button>
+              </div>
+            </header>
+            <div class="widget-cal-toolbar">
+              <div class="widget-cal-nav">
+                <button type="button" class="icon-btn" title="上一页" aria-label="上一页" @click="moveCalendar(card, -1)"><ChevronLeft/></button>
+                <b class="widget-cal-label">{{ calendarViews[card.id]?.label }}</b>
+                <button type="button" class="icon-btn" title="下一页" aria-label="下一页" @click="moveCalendar(card, 1)"><ChevronRight/></button>
+                <button type="button" class="widget-cal-today" @click="resetCalendar(card)">今天</button>
+              </div>
+              <div class="widget-cal-range" role="group" aria-label="日历显示范围">
+                <button type="button" :class="{active: calendarRange(card) === 'month'}" :aria-pressed="calendarRange(card) === 'month'" @click="changeCalendarRange(card, 'month')">月</button>
+                <button type="button" :class="{active: calendarRange(card) === 'week'}" :aria-pressed="calendarRange(card) === 'week'" @click="changeCalendarRange(card, 'week')">周</button>
+              </div>
+            </div>
+            <div class="widget-cal" :class="`is-${calendarRange(card)}`">
+              <div class="widget-cal-weekdays">
+                <span v-for="(label, index) in weekdayLabels" :key="label">{{ calendarRange(card) === 'week' ? `周${label}` : label }}</span>
+              </div>
+              <div class="widget-cal-grid" :class="`is-${calendarRange(card)}`">
+                <div
+                  v-for="day in calendarViews[card.id]?.days || []" :key="day.iso"
+                  class="widget-cal-day" :class="{today: day.today, other: day.other, weekend: day.weekend}"
+                  :data-date="day.iso" :title="`双击在 ${fmtDate(day.iso)} 新建任务`"
+                  @dblclick="openDayTask(card, day.iso)"
+                >
+                  <div class="widget-cal-day-head">
+                    <span class="widget-cal-daynum">{{ day.dayNum }}</span>
+                    <small v-if="calendarRange(card) === 'week'" class="widget-cal-weekday">{{ day.weekday }}</small>
+                  </div>
+                  <div class="widget-cal-tasks">
+                    <button
+                      v-for="task in day.tasks" :key="task.id" type="button"
+                      class="widget-cal-task" :class="{done: isTaskDone(task)}"
+                      :style="{'--pc': projectById(task.projectId)?.color || '#94a3b8'}"
+                      :title="`${task.title} · ${projectById(task.projectId)?.name || ''} · ${statusOf(task)?.name || ''}`"
+                      @click.stop="openTaskEditor(task.id)" @dblclick.stop
+                    ><i aria-hidden="true"/><span>{{ task.title }}</span></button>
+                    <span v-if="day.more" class="widget-cal-more">+{{ day.more }}</span>
+                  </div>
                 </div>
               </div>
             </div>

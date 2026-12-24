@@ -37,10 +37,13 @@ export interface TodoTask {
   createdAt: string
   updatedAt: string
 }
+export type TodoWidgetType = 'list' | 'board' | 'calendar'
+export type TodoCalendarRange = 'month' | 'week'
 export interface TodoWidget {
   id: string
-  type: 'list' | 'board'
+  type: TodoWidgetType
   projectId: string
+  range?: TodoCalendarRange
   x?: number
   y?: number
   w?: number
@@ -92,8 +95,8 @@ export const PRIORITIES: Record<TodoPriority, {label: string}> = {
   high: {label: '高'},
 }
 export const PRIORITY_RANK: Record<TodoPriority, number> = {none: 0, low: 1, medium: 2, high: 3}
-export const CARD_MIN_SIZE = {list: {w: 290, h: 190}, board: {w: 360, h: 230}}
-export const CARD_DEFAULT_SIZE = {list: {w: 344, h: 340}, board: {w: 460, h: 340}}
+export const CARD_MIN_SIZE = {list: {w: 290, h: 190}, board: {w: 360, h: 230}, calendar: {w: 300, h: 240}}
+export const CARD_DEFAULT_SIZE = {list: {w: 344, h: 340}, board: {w: 460, h: 340}, calendar: {w: 430, h: 390}}
 
 const IS_PANEL = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('panel')
 const PREFS_KEY = 'xstar-todo-prefs'
@@ -250,7 +253,7 @@ function normalizeWidgets(projects: TodoProject[], rawWidgets: unknown, assignLa
   for (const item of source) {
     if (!isRecord(item)) continue
     const id = String(item.id || '')
-    const type = item.type === 'board' ? 'board' : item.type === 'list' ? 'list' : null
+    const type = item.type === 'board' ? 'board' : item.type === 'calendar' ? 'calendar' : item.type === 'list' ? 'list' : null
     if (!id || !type || seen.has(id)) continue
     seen.add(id)
     let projectId = String(item.projectId ?? 'all')
@@ -260,6 +263,7 @@ function normalizeWidgets(projects: TodoProject[], rawWidgets: unknown, assignLa
       projectId = 'all'
     }
     const card: TodoWidget = {id, type, projectId}
+    if (type === 'calendar') card.range = item.range === 'week' ? 'week' : 'month'
     if (['x', 'y', 'w', 'h'].every(key => Number.isFinite(Number(item[key])))) {
       card.x = Number(item.x); card.y = Number(item.y); card.w = Number(item.w); card.h = Number(item.h)
       if (Number.isFinite(Number(item.z))) card.z = Number(item.z)
@@ -571,6 +575,13 @@ export function describeWidget(card: TodoWidget) {
     }
   }
   const project = card.projectId !== 'all' ? projectById(card.projectId) : null
+  if (card.type === 'calendar') {
+    return {
+      icon: 'calendar' as const,
+      title: '待办日历',
+      subtitle: `${project ? `项目范围 · ${project.name}` : '全部项目'} · ${card.range === 'week' ? '周视图' : '月视图'}`,
+    }
+  }
   return {
     icon: 'list' as const,
     title: '待办列表',
@@ -1082,15 +1093,24 @@ export function openCardManager(cardId: string | null = null) {
 export function selectManageCard(cardId: string) {
   if (widgetById(cardId)) manageCardId.value = cardId
 }
-export function addWidget(): TodoWidget {
-  const spot = IS_PANEL ? {} : findWidgetSpot('list', data.widgets)
+export function addWidget(type: TodoWidget['type'] = 'list', projectId?: string): TodoWidget {
+  const kind: TodoWidget['type'] = type === 'board' ? 'board' : type === 'calendar' ? 'calendar' : 'list'
+  const spot = IS_PANEL ? {} : findWidgetSpot(kind, data.widgets)
+  let resolvedProject = 'all'
+  if (kind === 'board') {
+    const fallback = data.projects.some(p => p.id === 'inbox') ? 'inbox' : (data.projects[0]?.id || 'inbox')
+    resolvedProject = projectId && data.projects.some(p => p.id === projectId) ? projectId : fallback
+  } else if (projectId && (projectId === 'all' || data.projects.some(p => p.id === projectId))) {
+    resolvedProject = projectId
+  }
   const card: TodoWidget = {
     id: uid('w'),
-    type: 'list',
-    projectId: 'all',
+    type: kind,
+    projectId: resolvedProject,
     ...spot,
     ...(IS_PANEL ? {} : {z: widgetMaxZ() + 1}),
   }
+  if (kind === 'calendar') card.range = 'month'
   data.widgets.push(card)
   manageCardId.value = card.id
   void saveTodo()
@@ -1115,13 +1135,17 @@ export function resetCardLayout(cardId: string) {
 }
 export function setCardType(type: TodoWidget['type']) {
   const card = widgetById(manageCardId.value)
-  if (!card || !['list', 'board'].includes(type) || card.type === type) return
+  if (!card || !['list', 'board', 'calendar'].includes(type) || card.type === type) return
   card.type = type
   if (type === 'list') {
     card.projectId = 'all'
-  } else {
+  } else if (type === 'board') {
     card.projectId = todoUi.filter !== 'all' && projectById(todoUi.filter) ? todoUi.filter : (data.projects.some(p => p.id === 'inbox') ? 'inbox' : data.projects[0]?.id || 'inbox')
+  } else if (card.projectId !== 'all' && !projectById(card.projectId)) {
+    card.projectId = 'all'
   }
+  if (type === 'calendar') card.range = card.range === 'week' ? 'week' : 'month'
+  else delete card.range
   const min = CARD_MIN_SIZE[type]
   if (!Number.isFinite(Number(card.w)) || Number(card.w) < min.w) card.w = min.w
   if (!Number.isFinite(Number(card.h)) || Number(card.h) < min.h) card.h = min.h
@@ -1144,6 +1168,20 @@ export function setCardProject(projectId: string) {
   }
   void saveTodo()
 }
+export function setCardRange(range: TodoCalendarRange, cardId?: string) {
+  const card = cardId ? widgetById(cardId) : manageCard.value
+  if (!card || card.type !== 'calendar') return
+  card.range = range === 'week' ? 'week' : 'month'
+  void saveTodo()
+}
+export function removeWidget(cardId: string): boolean {
+  const card = widgetById(cardId)
+  if (!card) return false
+  data.widgets = data.widgets.filter(w => w.id !== cardId)
+  if (manageCardId.value === cardId) manageCardId.value = data.widgets[0]?.id || null
+  void saveTodo()
+  return true
+}
 export function deleteCard(cardId: string) {
   const card = widgetById(cardId)
   if (!card) return
@@ -1153,10 +1191,7 @@ export function deleteCard(cardId: string) {
     message: `从桌面移除「${info.title}」卡片？不会删除任何任务数据。`,
     confirmLabel: '删除卡片',
     onConfirm: () => {
-      data.widgets = data.widgets.filter(w => w.id !== cardId)
-      if (manageCardId.value === cardId) manageCardId.value = data.widgets[0]?.id || null
-      void saveTodo()
-      toast('已移除桌面卡片')
+      if (removeWidget(cardId)) toast('已移除桌面卡片')
     },
   })
 }
@@ -1175,6 +1210,9 @@ export function prepareOpenCard(cardId: string): string | null {
   if (card.type === 'board') {
     todoUi.view = 'board'
     todoUi.filter = projectById(card.projectId) ? card.projectId : 'all'
+  } else if (card.type === 'calendar') {
+    todoUi.view = 'calendar'
+    todoUi.filter = card.projectId !== 'all' && projectById(card.projectId) ? card.projectId : 'all'
   } else {
     todoUi.view = 'list'
     todoUi.filter = card.projectId !== 'all' && projectById(card.projectId) ? card.projectId : 'all'
@@ -1310,9 +1348,10 @@ export function validateImport(input: unknown): {ok: true; data: TodoImportData}
     for (const w of input.widgets) {
       if (!isRecord(w)) return {ok: false, error: '桌面卡片数据无效'}
       const wid = String(w.id || '')
-      const type = w.type === 'board' ? 'board' : w.type === 'list' ? 'list' : null
+      const type = w.type === 'board' ? 'board' : w.type === 'calendar' ? 'calendar' : w.type === 'list' ? 'list' : null
       if (!wid || widgetIds.has(wid)) return {ok: false, error: '桌面卡片 ID 缺失或重复'}
       if (!type) return {ok: false, error: '桌面卡片类型无效'}
+      if (w.range !== undefined && w.range !== 'month' && w.range !== 'week') return {ok: false, error: '桌面卡片日历视图无效'}
       widgetIds.add(wid)
       let projectId = String(w.projectId ?? 'all')
       if (type === 'board') {
@@ -1321,6 +1360,7 @@ export function validateImport(input: unknown): {ok: true; data: TodoImportData}
         projectId = 'all'
       }
       const entry: TodoWidget = {id: wid, type, projectId}
+      if (type === 'calendar') entry.range = w.range === 'week' ? 'week' : 'month'
       if (['x', 'y', 'w', 'h'].every(key => Number.isFinite(Number(w[key])))) {
         entry.x = Number(w.x)
         entry.y = Number(w.y)
@@ -1390,7 +1430,7 @@ export function applyImport(mode: 'replace' | 'append') {
         } else if (projectId !== 'all') {
           projectId = projectMap.get(projectId) || 'all'
         }
-        return {id: uid('w'), type: w.type, projectId}
+        return {id: uid('w'), type: w.type, projectId, ...(w.type === 'calendar' ? {range: w.range === 'week' ? 'week' as const : 'month' as const} : {})}
       })
       data.widgets.push(...addedWidgets)
     }
@@ -1476,6 +1516,8 @@ export function useTodo() {
     resetCardLayout,
     setCardType,
     setCardProject,
+    setCardRange,
+    removeWidget,
     deleteCard,
     bringCardToFront,
     prepareOpenCard,

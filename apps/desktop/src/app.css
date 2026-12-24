@@ -165,3 +165,14 @@ body.native-panel{background:transparent;overflow:hidden}
 .resize-edge[data-edge=SouthWest]{left:0;bottom:0}.resize-edge[data-edge=SouthEast]{right:0;bottom:0}
 .resize-edge[data-edge=SouthEast]::before{content:'';position:absolute;inset:0 6px 6px 0;background:repeating-linear-gradient(135deg,transparent 0 3px,currentColor 3px 4px);clip-path:polygon(100% 0,100% 100%,0 100%);opacity:.5}
 @media(max-height:490px){.native-panel .shell-nav{min-height:46px}.native-panel .org-head,.native-panel .org-bottom{min-height:44px}.native-panel .org-source,.native-panel .launch-search{margin-bottom:5px}.native-panel .org-form{gap:10px}.native-panel .org-symbol{display:none}}
+/* 桌面卡片右键菜单（卡片移除 / 空白处新增） */
+.desktop-card-menu{position:fixed;z-index:80;width:230px;max-height:calc(100vh - 12px);overflow:auto;padding:6px;border:1px solid #ffffff36;border-radius:14px;background:#13172cee;color:white;backdrop-filter:blur(26px);box-shadow:0 15px 44px #05071955}
+.desktop-card-menu .card-menu-head{display:flex;align-items:center;gap:6px;min-width:0;padding:5px 9px 7px;font-size:11px;color:#ffffff9e}
+.desktop-card-menu .card-menu-head span{flex:none}
+.desktop-card-menu .card-menu-head b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;color:#fff}
+.desktop-card-menu button[role=menuitem]{display:flex;align-items:center;justify-content:flex-start;gap:9px;width:100%;min-height:36px;padding:7px 9px;border:0;border-radius:9px;background:transparent;color:#f3f4ff;font-size:13px;text-align:left}
+.desktop-card-menu button[role=menuitem]:hover:not(:disabled){background:#ffffff1a}
+.desktop-card-menu button[role=menuitem]:disabled{opacity:.45;cursor:default}
+.desktop-card-menu button[role=menuitem] svg{width:16px;height:16px;flex:none;opacity:.85}
+.desktop-card-menu button[role=menuitem] span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.desktop-card-menu button[role=menuitem] kbd{margin-left:auto;font-size:11px;opacity:.75}

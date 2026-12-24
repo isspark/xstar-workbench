@@ -2,7 +2,7 @@
 import {computed,nextTick,onMounted,onUnmounted,ref,watch,type Component} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
-import {Activity,ArrowUpRight,Blocks,ChevronLeft,ChevronRight,Ellipsis,Folder,Hexagon,Layers,ListTodo,Music2,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,X,AppWindow} from 'lucide-vue-next'
+import {Activity,ArrowUpRight,Blocks,CalendarDays,ChevronLeft,ChevronRight,Columns3,Ellipsis,Folder,Hexagon,Layers,ListTodo,Music2,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,Trash2,X,AppWindow} from 'lucide-vue-next'
 import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
@@ -22,7 +22,7 @@ import PomodoroDesktop from './PomodoroDesktop.vue'
 import PomodoroPage from './PomodoroPage.vue'
 import FnMusicDesktop from './FnMusicDesktop.vue'
 import FnMusicPage from './FnMusicPage.vue'
-import {applyTodoRoute} from './todo'
+import {applyTodoRoute,loadTodo,addWidget,removeWidget} from './todo'
 import {usePomodoro} from './usePomodoro'
 import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
 
@@ -56,7 +56,7 @@ function cancelPage(event:Event){
   if(pageHistory.value.length){event.preventDefault();void backPage()}
 }
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
-type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];theme:unknown;safe_mode:boolean;interval?:number;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
+type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];hidden_cards?:string[];theme:unknown;safe_mode:boolean;interval?:number;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
 const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',fnmusic:'音乐管理',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,fnmusic:Music2,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
@@ -69,8 +69,9 @@ const baseTabs:NavTab[]=[
   {id:'plugins',label:'插件中心',icon:Blocks},
   {id:'settings',label:'设置',icon:Settings},
 ]
-const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), quiet=ref(false)
+const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), hiddenCards=ref<string[]>([]), quiet=ref(false)
 const active=(id:string)=>plugins.value.some(p=>p.id===id&&p.enabled)&&!hidden.value.includes(id)
+const cardShown=(id:string)=>active(id)&&!hiddenCards.value.includes(id)
 const pomodoro=usePomodoro()
 const sidebarCollapsed=ref(localStorage.getItem('xstar-sidebar')==='collapsed')
 const SIDEBAR_DEFAULT=188,SIDEBAR_MIN=148,SIDEBAR_MAX=320
@@ -323,6 +324,7 @@ async function refresh(){
   const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
   plugins.value=list
   hidden.value=cfg.hidden
+  hiddenCards.value=cfg.hidden_cards??[]
   interval.value=cfg.interval??2
   if(active('pomodoro'))void pomodoro.refresh().catch(()=>{})
   else pomodoro.clear()
@@ -483,6 +485,11 @@ if(!isPanel)watch([mode,quiet,barEnabled],syncDesktop)
 onMounted(async()=>{
   try{
     channel.onmessage=receive
+    window.addEventListener('pointerdown',cardMenuOutside,true)
+    window.addEventListener('keydown',cardMenuKey,true)
+    window.addEventListener('blur',closeCardMenu)
+    window.addEventListener('resize',closeCardMenu)
+    if(!isPanel)window.addEventListener('contextmenu',openDesktopAddMenu)
     void pomodoro.connect().catch(()=>{})
     listeners.push(await listen<string[]>('bar-pins',e=>{
       pins.value=e.payload
@@ -523,7 +530,7 @@ onMounted(async()=>{
     if(!cfg.safe_mode)await toggleKeys(keysEnabled.value).catch(report)
   }catch(e){report(e)}
 })
-onUnmounted(()=>{delete (window as any).xstarOpenWallpaperManager;document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
+onUnmounted(()=>{delete (window as any).xstarOpenWallpaperManager;window.removeEventListener('pointerdown',cardMenuOutside,true);window.removeEventListener('keydown',cardMenuKey,true);window.removeEventListener('blur',closeCardMenu);window.removeEventListener('resize',closeCardMenu);window.removeEventListener('contextmenu',openDesktopAddMenu);document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
 function toggleLauncher(){
   if(!isPanel){requestPage('launcher','',true);return}
   if(editing.value){
@@ -592,6 +599,120 @@ async function addToCard(card:string,id:string|string[]){
 function renameMember(from:string,to:string){
   if(cards.value.some(c=>c.apps.includes(from)))void saveLayout(cards.value.map(c=>({...c,apps:[...new Set(c.apps.map(id=>id===from?to:id))]})),pins.value)
 }
+/* ============================================================
+ * 桌面卡片：右键新增与移除
+ * ============================================================ */
+type CardKind='group'|'todo-list'|'todo-board'|'todo-calendar'|'monitor'|'ai'|'pomodoro'|'fnmusic'
+type CardTypeOption={id:CardKind;label:string;icon:Component;disabled:boolean;reason?:string;added?:boolean}
+type CardContextTarget={kind:'group'|'todo'|'plugin';id:string;title:string}
+type CardMenuState={mode:'card';target:CardContextTarget}|{mode:'add'}
+const cardLabels:Record<CardKind,string>={group:'应用分组','todo-list':'待办列表','todo-board':'项目泳道','todo-calendar':'待办日历',monitor:'系统资源',ai:'AI 工作空间',pomodoro:'番茄时钟',fnmusic:'音乐'}
+const cardMenu=ref<CardMenuState|null>(null), cardMenuPoint=ref({left:0,top:0}), cardMenuEl=ref<HTMLElement>()
+const cardTypeOptions=computed<CardTypeOption[]>(()=>{
+  const todoOk=active('todo')
+  const groupOk=active('apps'),groupFull=cards.value.length>=12
+  const pluginCard=(id:'monitor'|'ai'|'pomodoro'|'fnmusic',label:string,icon:Component):CardTypeOption=>{
+    const usable=active(id),added=usable&&cardShown(id)
+    return {id,label,icon,disabled:!usable||added,reason:!usable?`${label}插件未启用`:added?'卡片已在桌面显示':undefined,added}
+  }
+  return [
+    {id:'group',label:'应用分组',icon:Layers,disabled:!groupOk||groupFull,reason:!groupOk?'请先启用应用分组插件':groupFull?'最多可创建 12 个分组':undefined},
+    {id:'todo-list',label:'待办列表',icon:ListTodo,disabled:!todoOk,reason:!todoOk?'请先启用待办事项插件':undefined},
+    {id:'todo-board',label:'项目泳道',icon:Columns3,disabled:!todoOk,reason:!todoOk?'请先启用待办事项插件':undefined},
+    {id:'todo-calendar',label:'待办日历',icon:CalendarDays,disabled:!todoOk,reason:!todoOk?'请先启用待办事项插件':undefined},
+    pluginCard('monitor','系统资源',Activity),
+    pluginCard('ai','AI 工作空间',Sparkles),
+    pluginCard('pomodoro','番茄时钟',Timer),
+    pluginCard('fnmusic','音乐',Music2),
+  ]
+})
+async function showCardMenu(menu:CardMenuState,x:number,y:number){
+  cardMenu.value=menu
+  cardMenuPoint.value={left:x,top:y}
+  await nextTick()
+  const box=cardMenuEl.value?.getBoundingClientRect()
+  if(box)cardMenuPoint.value={left:Math.max(6,Math.min(x,innerWidth-box.width-6)),top:Math.max(6,Math.min(y,innerHeight-box.height-6))}
+}
+function closeCardMenu(){cardMenu.value=null}
+function canShowCardMenu(){
+  return !isPanel&&!editing.value&&!document.querySelector('dialog[open],.modal-backdrop')
+}
+function openCardContextAt(x:number,y:number,target:CardContextTarget){
+  if(!canShowCardMenu())return
+  void showCardMenu({mode:'card',target},x,y)
+}
+function openCardContext(e:MouseEvent,target:CardContextTarget){
+  e.preventDefault();e.stopPropagation()
+  openCardContextAt(e.clientX,e.clientY,target)
+}
+function todoCardMenu(payload:{id:string;title:string;x:number;y:number}){
+  openCardContextAt(payload.x,payload.y,{kind:'todo',id:payload.id,title:payload.title})
+}
+function openDesktopAddMenu(e:MouseEvent){
+  if(mode.value==='desktop'||!canShowCardMenu())return
+  const el=e.target instanceof Element?e.target:null
+  if(!el||el.closest('section[data-card],.todo-widget,footer,.fallback,.desktop-files,.desktop-menu,.todo-desktop-root,.todo-app'))return
+  e.preventDefault();e.stopPropagation()
+  void showCardMenu({mode:'add'},e.clientX,e.clientY)
+}
+function cardMenuOutside(e:PointerEvent){
+  if(!cardMenu.value)return
+  if(cardMenuEl.value?.contains(e.target as Node))return
+  closeCardMenu()
+}
+function cardMenuKey(e:KeyboardEvent){
+  if(e.key==='Escape'&&cardMenu.value){e.preventDefault();e.stopPropagation();closeCardMenu()}
+}
+async function addGroupCard(){
+  if(!active('apps'))return toast('请先启用应用分组插件')
+  if(cards.value.length>=12)return toast('最多可创建 12 个分组')
+  const names=new Set(cards.value.map(c=>c.name.trim().toLowerCase()))
+  let name='新分组',index=1
+  while(names.has(name.toLowerCase()))name=`新分组 ${++index}`
+  const saved=await saveLayout([...cards.value,{id:crypto.randomUUID(),name,apps:[]}],pins.value)
+  if(saved)toast(`已添加「${name}」卡片`)
+}
+function addCardByType(kind:CardKind){
+  const option=cardTypeOptions.value.find(item=>item.id===kind)
+  if(option?.disabled){if(option.added)toast(`${option.label}卡片已在桌面显示`);else if(option.reason)toast(option.reason);return}
+  if(kind==='group'){void addGroupCard();return}
+  if(kind==='todo-list'||kind==='todo-board'||kind==='todo-calendar'){
+    void run(async()=>{
+      await loadTodo()
+      const type=kind==='todo-list'?'list':kind==='todo-board'?'board':'calendar'
+      addWidget(type)
+      toast(`已添加「${cardLabels[kind]}」卡片`)
+    })
+    return
+  }
+  void run(async()=>{
+    await invoke('set_card_hidden',{id:kind,hidden:false})
+    hiddenCards.value=hiddenCards.value.filter(v=>v!==kind)
+    channel.postMessage({refresh:true})
+    toast(`已添加「${cardLabels[kind]}」卡片`)
+  })
+}
+function addCardType(type:string){addCardByType(type as CardKind)}
+function removeMenuCard(){
+  const menu=cardMenu.value
+  if(!menu||menu.mode!=='card')return
+  const {kind,id,title}=menu.target
+  closeCardMenu()
+  if(kind==='group'){
+    void saveLayout(cards.value.filter(c=>c.id!==id),pins.value).then(saved=>{if(saved)toast(`已移除「${title}」卡片`)})
+    return
+  }
+  if(kind==='todo'){
+    if(removeWidget(id))toast(`已移除「${title}」卡片`)
+    return
+  }
+  void run(async()=>{
+    await invoke('set_card_hidden',{id,hidden:true})
+    hiddenCards.value=[...new Set([...hiddenCards.value,id])]
+    channel.postMessage({refresh:true})
+    toast(`已移除「${title}」卡片`)
+  })
+}
 function changePlugin(p:Plugin,remove=false){
   if(remove&&!confirm(`卸载「${p.name}」并清除该插件的设置？`))return
   const op=remove?'remove':p.blocked||!p.installed?'install':p.enabled?'disable':'enable'
@@ -623,8 +744,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
 
 <template>
   <template v-if="!isPanel||editing">
-  <DesktopFiles v-if="!isPanel&&mode==='desktop'" :cards="active('apps')?cards:[]" :show-items="desktopItemsVisible" @add="addToCard" @rename="renameMember" :quiet="quiet" @toggle-quiet="quiet=!quiet" @toggle-items="toggleDesktopItems" @organize="organize" @settings="openPage('settings')" @studio="openStudio" @hide="hideDesktop" @error="report"/>
-  <TodoDesktop v-if="!isPanel&&active('todo')" :quiet="quiet" @open-page="index=>requestPage('todo',index)"/>
+  <DesktopFiles v-if="!isPanel&&mode==='desktop'" :cards="active('apps')?cards:[]" :show-items="desktopItemsVisible" :card-types="cardTypeOptions" @add="addToCard" @rename="renameMember" @add-card="addCardType" :quiet="quiet" @toggle-quiet="quiet=!quiet" @toggle-items="toggleDesktopItems" @organize="organize" @settings="openPage('settings')" @studio="openStudio" @hide="hideDesktop" @error="report"/>
+  <TodoDesktop v-if="!isPanel&&active('todo')" :quiet="quiet" @open-page="index=>requestPage('todo',index)" @card-menu="todoCardMenu"/>
   <main :class="{quiet}">
     <div id="clock"><template v-if="active('clock')">
       <time>{{now.toTimeString().slice(0,5)}}</time>
@@ -632,7 +753,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     </template></div>
     <div class="left"><template v-if="active('apps')">
       <template v-for="card in cards" :key="card.id">
-      <section :data-card="'group-'+card.id" :data-title="card.name">
+      <section :data-card="'group-'+card.id" :data-title="card.name" @contextmenu.prevent.stop="openCardContext($event,{kind:'group',id:card.id,title:card.name})">
         <h3><Layers/><span :title="card.name">{{card.name}}</span><button :aria-label="'管理'+card.name" @click="openPage('group',card.id)"><Ellipsis/></button></h3>
         <div class="grid group-apps">
           <button v-for="a in card.apps" :key="a" :title="programName(a)" @click="launch(a)"><ProgramIcon :id="a"/><span>{{programName(a)}}</span></button>
@@ -644,13 +765,13 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
       </template>
     </template></div>
     <div class="right">
-      <section v-if="active('monitor')" data-card="monitor">
+      <section v-if="cardShown('monitor')" data-card="monitor" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'monitor',title:'系统资源'})">
         <h3><Activity/>系统资源<button aria-label="资源详情" @click="openPage('metrics')"><Ellipsis/></button></h3>
         <div class="card-body"><MonitorCard :snapshot="monitorSnapshot" :history="monitorHistory"/></div>
         <button class="card-grip" aria-label="调整系统资源卡片大小"></button>
       </section>
-      <i v-if="active('monitor')" aria-hidden="true" class="card-space"></i>
-      <section v-if="active('ai')" data-card="ai">
+      <i v-if="cardShown('monitor')" aria-hidden="true" class="card-space"></i>
+      <section v-if="cardShown('ai')" data-card="ai" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'ai',title:'AI 工作空间'})">
         <h3><Sparkles/>AI 工作空间<button aria-label="新建会话" @click="openPage('ai')"><Plus/></button></h3>
         <div class="card-body"><button v-for="[path,id] in sessions" :key="path+id" class="session" :title="path" @click="project=path;tool=id;openPage('ai')">
           <span :class="['tool',id==='codex'?'t1':'t0']"><component :is="id==='codex'?Hexagon:SquareTerminal"/></span>
@@ -660,11 +781,11 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         <button class="new" @click="openPage('ai')"><Plus/>新建会话</button></div>
         <button class="card-grip" aria-label="调整 AI 卡片大小"></button>
       </section>
-      <i v-if="active('ai')" aria-hidden="true" class="card-space"></i>
-       <PomodoroDesktop v-if="active('pomodoro')" :quiet="quiet" @open-page="openPage('pomodoro')"/>
-       <i v-if="active('pomodoro')" aria-hidden="true" class="card-space"></i>
-       <FnMusicDesktop v-if="active('fnmusic')" :quiet="quiet" @open-page="openPage('fnmusic')"/>
-       <i v-if="active('fnmusic')" aria-hidden="true" class="card-space"></i>
+      <i v-if="cardShown('ai')" aria-hidden="true" class="card-space"></i>
+       <PomodoroDesktop v-if="cardShown('pomodoro')" :quiet="quiet" @open-page="openPage('pomodoro')" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'pomodoro',title:'番茄时钟'})"/>
+       <i v-if="cardShown('pomodoro')" aria-hidden="true" class="card-space"></i>
+       <FnMusicDesktop v-if="cardShown('fnmusic')" :quiet="quiet" @open-page="openPage('fnmusic')" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'fnmusic',title:'音乐'})"/>
+       <i v-if="cardShown('fnmusic')" aria-hidden="true" class="card-space"></i>
     </div>
   </main>
    <footer v-if="active('dock')&&!barEnabled&&!desktopDockWindow" aria-label="Dock" @pointerdown="beginPress" @pointerup="cancelPress" @pointercancel="cancelPress" @pointerleave="cancelPress" @pointermove="movePress" @click.capture="consumePress" @contextmenu.prevent="menu()" @mouseenter="focusDock">
@@ -759,5 +880,19 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         </div>
       </div>
     </dialog>
+  </Teleport>
+  <Teleport v-if="!isPanel" to="body">
+    <div v-if="cardMenu" ref="cardMenuEl" class="desktop-menu desktop-card-menu" :class="{'card-menu-add':cardMenu.mode==='add'}" role="menu" :aria-label="cardMenu.mode==='card'?'卡片操作':'添加卡片'" :style="{left:cardMenuPoint.left+'px',top:cardMenuPoint.top+'px'}" @click="closeCardMenu" @contextmenu.prevent>
+      <template v-if="cardMenu.mode==='card'">
+        <div class="card-menu-head"><span>卡片</span><b :title="cardMenu.target.title">{{cardMenu.target.title}}</b></div>
+        <button type="button" role="menuitem" @click.stop="removeMenuCard"><Trash2/><span>移除卡片</span></button>
+      </template>
+      <template v-else>
+        <div class="card-menu-head"><b>添加卡片</b></div>
+        <button v-for="item in cardTypeOptions" :key="item.id" type="button" role="menuitem" :disabled="item.disabled" :title="item.reason||item.label" @click.stop="addCardByType(item.id);closeCardMenu()">
+          <component :is="item.icon"/><span>{{item.label}}</span><kbd v-if="item.added">✓</kbd>
+        </button>
+      </template>
+    </div>
   </Teleport>
 </template>

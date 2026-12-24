@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import {computed, nextTick, onMounted, onUnmounted, ref} from 'vue'
+import {computed, nextTick, onMounted, onUnmounted, ref, type Component} from 'vue'
 import {files,icons,refreshFiles,fileLabel as label,hiddenFiles,setFileVisibility,fileKey,type DesktopEntry as Entry} from './fileLibrary'
 import type {Card} from './programs'
 import {invoke} from '@tauri-apps/api/core'
 import {useIconLayout} from './iconLayout'
-import {Copy, Scissors, ClipboardPaste, FolderPlus, Pencil, Grid3X3, RotateCcw, Layers} from 'lucide-vue-next'
+import {Copy, Scissors, ClipboardPaste, FolderPlus, Pencil, Grid3X3, RotateCcw, Layers, Plus} from 'lucide-vue-next'
 declare function toast(message:string):void
 import {ArrowUpRight, File, Folder, FolderOpen, Monitor, Palette, RefreshCw, ArrowLeft, Settings, Trash2, Eye, EyeOff, PanelsTopLeft, ArrowDownAZ} from 'lucide-vue-next'
 
-const props=defineProps<{quiet:boolean;cards:Card[];showItems:boolean}>()
-const emit=defineEmits<{settings:[],organize:[],studio:[],hide:[],toggleQuiet:[],toggleItems:[],error:[error:unknown],add:[group:string,keys:string[]],rename:[oldKey:string,newKey:string]}>()
+type CardTypeOption={id:string;label:string;icon:Component;disabled?:boolean;reason?:string;added?:boolean}
+const props=defineProps<{quiet:boolean;cards:Card[];showItems:boolean;cardTypes:CardTypeOption[]}>()
+const emit=defineEmits<{settings:[],organize:[],studio:[],hide:[],toggleQuiet:[],toggleItems:[],error:[error:unknown],add:[group:string,keys:string[]],rename:[oldKey:string,newKey:string],addCard:[type:string]}>()
 const visible=computed(()=>files.value.filter(f=>!hiddenFiles.value.has(f.id)))
 const hidden=computed(()=>files.value.filter(f=>hiddenFiles.value.has(f.id)))
-const submenu=ref<'groups'|'hidden'|''>('')
+const submenu=ref<'groups'|'hidden'|'cards'|''>('')
 const builtins:Entry[]=['此电脑','回收站'].map((name,i)=>({name,id:i?'recycle':'computer',folder:false,public:false,modified:0}))
 const error=ref(''),menu=ref<HTMLElement>()
 const target=ref<Entry>(),menuPoint=ref<{left:number;top:number}>()
@@ -178,10 +179,15 @@ onUnmounted(()=>{
     </dialog>
     <div v-if="menuPoint" ref="menu" class="desktop-menu" role="group" aria-label="桌面操作" :style="{left:menuPoint.left+'px',top:menuPoint.top+'px'}" @click="closeMenu" @contextmenu.prevent @focusout="e=>{if(e.relatedTarget && !menu?.contains(e.relatedTarget as Node))closeMenu()}">
       <template v-if="submenu">
-        <button @click.stop="showMenu('')"><ArrowLeft/>{{submenu==='groups'?'添加到分组':'已隐藏的项目'}}</button><hr>
+        <button @click.stop="showMenu('')"><ArrowLeft/>{{submenu==='groups'?'添加到分组':submenu==='cards'?'添加卡片':'已隐藏的项目'}}</button><hr>
         <template v-if="submenu==='groups'">
           <button v-for="c in cards" :key="c.id" :disabled="keys.every(k=>c.apps.includes(k))" @click="emit('add',c.id,keys)"><Layers/><span>{{c.name}}</span></button>
           <button @click="emit('organize')"><FolderPlus/>管理分组</button>
+        </template>
+        <template v-else-if="submenu==='cards'">
+          <button v-for="t in props.cardTypes" :key="t.id" :disabled="t.disabled" :title="t.reason||t.label" @click="emit('addCard',t.id)">
+            <component :is="t.icon"/><span>{{t.label}}</span><kbd v-if="t.added">✓</kbd>
+          </button>
         </template>
         <template v-else>
           <button @click="visibility(hidden,true)"><Eye/>全部恢复</button>
@@ -203,6 +209,8 @@ onUnmounted(()=>{
         </template>
       </template>
       <template v-else>
+        <button @click.stop="showMenu('cards')"><Plus/>添加卡片<kbd>{{cardTypes.length}} ›</kbd></button>
+        <hr>
         <button v-if="hidden.length" @click.stop="showMenu('hidden')"><Eye/>恢复隐藏项目<kbd>{{hidden.length}} ›</kbd></button>
         <button @click="refresh(true)"><RefreshCw/>刷新<kbd>F5</kbd></button>
         <button @click="prompt('mkdir')"><FolderPlus/>新建文件夹<kbd>Ctrl+Shift+N</kbd></button>

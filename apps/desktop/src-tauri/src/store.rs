@@ -59,7 +59,7 @@ pub fn validate_cards(cards:&[AppCard])->R {
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Config{
-  pub enabled:BTreeMap<String,bool>,pub hidden:Vec<String>,pub locked:bool,pub positions:BTreeMap<String,(String,f64,f64)>,pub interval:u64,
+  pub enabled:BTreeMap<String,bool>,pub hidden:Vec<String>,#[serde(default)] pub hidden_cards:Vec<String>,pub locked:bool,pub positions:BTreeMap<String,(String,f64,f64)>,pub interval:u64,
   pub apps:Vec<String>,pub pins:Vec<String>,pub groups:BTreeMap<String,String>,pub projects:Vec<String>,pub tools:BTreeMap<String,String>,pub recent:Vec<(String,String)>,pub theme:Value,
   #[serde(default)] pub dock_always_on_top:bool,
   /// Win+D keeps the XStar desktop and Dock in place instead of revealing the
@@ -118,9 +118,9 @@ impl Config {
  if TOOLS.contains(&id)&&matches!(op,"install"|"enable")&&!self.active("ai"){return Err("请先安装并启用 AI 工作空间".into())}
  if op!="install"&&!self.enabled.contains_key(id){return Err("插件尚未安装".into())}
  match op{
-  "install"=>{if self.enabled.contains_key(id)&&!self.blocked.iter().any(|x|x==id){return Err("已安装相同版本".into())}if id=="apps"{self.init_cards()}self.blocked.retain(|v|v!=id);self.enabled.insert(id.into(),true);},
+  "install"=>{if self.enabled.contains_key(id)&&!self.blocked.iter().any(|x|x==id){return Err("已安装相同版本".into())}if id=="apps"{self.init_cards()}self.blocked.retain(|v|v!=id);self.hidden_cards.retain(|v|v!=id);self.enabled.insert(id.into(),true);},
  "enable"|"disable"=>{self.enabled.insert(id.into(),op=="enable");},
- "remove"=>{self.enabled.remove(id);self.blocked.retain(|v|v!=id);self.hidden.retain(|v|v!=id);self.positions.remove(id);
+ "remove"=>{self.enabled.remove(id);self.blocked.retain(|v|v!=id);self.hidden.retain(|v|v!=id);self.hidden_cards.retain(|v|v!=id);self.positions.remove(id);
     match id{"monitor"=>self.interval=2,"dock"=>self.pins.clear(),"apps"=>{self.groups.clear();self.app_groups=None;self.cards=None},"ai"=>{self.projects.clear();self.recent.clear()},"fnmusic"=>{},_=>{self.tools.remove(id);self.recent.retain(|(_,t)|t!=id)}}},
  _=>return Err("不支持的操作".into())} Ok(())
  }
@@ -176,10 +176,15 @@ pub fn validate_todo(value:&Value)->R<()> {
   let id=w.get("id").and_then(Value::as_str).filter(|v|!v.is_empty()&&v.len()<=64).ok_or("桌面卡片 ID 无效")?;
   if !widget_ids.insert(id){return Err("桌面卡片 ID 重复".into())}
   let kind=w.get("type").and_then(Value::as_str).ok_or("桌面卡片类型无效")?;
-  if kind!="list"&&kind!="board"{return Err("桌面卡片类型无效".into())}
+  if !matches!(kind,"list"|"board"|"calendar"){return Err("桌面卡片类型无效".into())}
   let pid=w.get("projectId").and_then(Value::as_str).ok_or("桌面卡片项目无效")?;
   if kind=="board"&&!project_ids.contains(pid){return Err("桌面卡片引用了不存在的项目".into())}
-  if kind=="list"&&pid!="all"&&!project_ids.contains(pid){return Err("桌面卡片引用了不存在的项目".into())}
+  if kind!="board"&&pid!="all"&&!project_ids.contains(pid){return Err("桌面卡片引用了不存在的项目".into())}
+  match w.get("range") {
+   None=>{},
+   Some(Value::String(v)) if v=="month"||v=="week"=>{},
+   Some(_)=>return Err("桌面卡片日历视图无效".into()),
+  }
  }
  if serde_json::to_vec(value).map_err(|_|"待办数据无法序列化")?.len()>TODO_LIMIT{return Err("待办数据超过大小限制".into())}
  Ok(())
@@ -351,6 +356,9 @@ fn load_pomodoro(db:&Connection)->pomodoro::Runtime{
   let mut bad=todo_fixture();bad["todos"][0]["statusId"]="s3".into();assert!(validate_todo(&bad).is_err());
   let mut bad=todo_fixture();bad["widgets"][1]["projectId"]="missing".into();assert!(validate_todo(&bad).is_err());
   let mut bad=todo_fixture();bad["widgets"][0]["type"]="other".into();assert!(validate_todo(&bad).is_err());
+  let mut calendar=todo_fixture();calendar["widgets"][1]=serde_json::json!({"id":"w3","type":"calendar","projectId":"all","range":"week","x":20,"y":90,"w":420,"h":380,"z":3});assert!(validate_todo(&calendar).is_ok());
+  let mut bad=todo_fixture();bad["widgets"][1]=serde_json::json!({"id":"w3","type":"calendar","projectId":"missing"});assert!(validate_todo(&bad).is_err());
+  let mut bad=todo_fixture();bad["widgets"][1]=serde_json::json!({"id":"w3","type":"calendar","projectId":"all","range":"year"});assert!(validate_todo(&bad).is_err());
  }
  #[test]fn todo_disable_keeps_data_and_uninstall_clears_it(){
   let mut store=Store::open(Path::new(":memory:"),false).unwrap();

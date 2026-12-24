@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {
-  ChevronDown, ChevronUp, Columns3, FolderPlus, Info, LayoutGrid, ListTodo, Plus,
+  CalendarDays, ChevronDown, ChevronUp, Columns3, FolderPlus, Info, LayoutGrid, ListTodo, Plus,
   RotateCcw, Settings2, Trash2, Upload, X,
 } from 'lucide-vue-next'
 import TodoDatePicker from './TodoDatePicker.vue'
@@ -14,7 +14,7 @@ const {
   projectById, selectManageProject, addProject, renameProject, setProjectColor,
   addStatus, moveStatus, renameStatus, setStatusColor, setDoneStatus, deleteStatus, deleteProject,
   closeModal, saveTask, deleteTask, syncDraftStatus, describeWidget, selectManageCard,
-  addCardFromPage, setCardType, setCardProject, resetCardLayout, deleteCard, resolveConfirm, applyImport,
+  addCardFromPage, setCardType, setCardProject, setCardRange, resetCardLayout, deleteCard, resolveConfirm, applyImport,
 } = todo
 
 const rootEl = ref<HTMLElement | null>(null)
@@ -97,7 +97,7 @@ const cardProjectOptions = computed(() => {
   const card = manageCard.value
   if (!card) return [] as Array<{value: string; label: string; color?: string}>
   const options: Array<{value: string; label: string; color?: string}> = []
-  if (card.type === 'list') options.push({value: 'all', label: '全部项目'})
+  if (card.type === 'list' || card.type === 'calendar') options.push({value: 'all', label: '全部项目'})
   for (const p of data.projects) options.push({value: p.id, label: p.name, color: p.color})
   return options
 })
@@ -111,6 +111,9 @@ const cardScopeText = computed(() => {
       : '请选择要展示的项目'
   }
   const project = card.projectId !== 'all' ? projectById(card.projectId) : null
+  if (card.type === 'calendar') {
+    return `${project ? `仅展示「${project.name}」` : '展示所有项目中'}有截止日期的任务，支持在周视图与月视图之间切换`
+  }
   return project ? `仅展示「${project.name}」中未完成的待办` : '展示所有项目中未完成的待办'
 })
 function onCardProjectChange(value: string) {
@@ -291,7 +294,7 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
         <header class="modal-head">
           <div>
             <h2>桌面卡片</h2>
-            <p>桌面可添加任意多张待办卡片：列表卡片展示待办清单，项目泳道卡片按项目状态分列展示。</p>
+            <p>桌面可添加任意多张待办卡片：列表卡片展示待办清单，项目泳道卡片按项目状态分列展示，日历卡片按日期展示任务并支持周/月切换。</p>
           </div>
           <button type="button" class="icon-btn" aria-label="关闭" @click="closeModal"><X/></button>
         </header>
@@ -304,7 +307,7 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
                 class="card-item" :class="{active: manageCard?.id === card.id}"
                 @click="selectManageCard(card.id)"
               >
-                <span class="card-item-icon"><Columns3 v-if="describeWidget(card).icon === 'board'"/><ListTodo v-else/></span>
+                <span class="card-item-icon"><Columns3 v-if="describeWidget(card).icon === 'board'"/><CalendarDays v-else-if="describeWidget(card).icon === 'calendar'"/><ListTodo v-else/></span>
                 <span class="card-item-text">
                   <b>{{ describeWidget(card).title }}</b>
                   <small>{{ describeWidget(card).subtitle }}</small>
@@ -327,6 +330,11 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
                   <b>项目泳道</b>
                   <small>按所选项目自己的状态分列展示，可直接拖动任务改变状态或排序。</small>
                 </button>
+                <button type="button" class="type-option" :class="{active: manageCard.type === 'calendar'}" @click="setCardType('calendar')">
+                  <span class="type-option-icon"><CalendarDays/></span>
+                  <b>日历卡片</b>
+                  <small>按截止日期展示选中项目或全部项目的任务，支持周视图与月视图切换。</small>
+                </button>
               </div>
               <div class="field" style="margin-top:14px">
                 <span>{{ manageCard.type === 'board' ? '选择项目' : '项目范围' }}</span>
@@ -334,6 +342,13 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
                   :model-value="selectedCardProject" :options="cardProjectOptions"
                   aria-label="选择项目" @update:model-value="onCardProjectChange"
                 />
+              </div>
+              <div v-if="manageCard.type === 'calendar'" class="field" style="margin-top:14px">
+                <span>日历显示</span>
+                <div class="choices" role="group" aria-label="日历显示范围">
+                  <button type="button" :class="{active: (manageCard.range || 'month') === 'month'}" @click="setCardRange('month')">月视图</button>
+                  <button type="button" :class="{active: manageCard.range === 'week'}" @click="setCardRange('week')">周视图</button>
+                </div>
               </div>
               <p class="card-scope-note"><Info/><span>{{ cardScopeText }}</span></p>
               <div class="card-detail-foot">
@@ -345,7 +360,7 @@ onUnmounted(() => window.removeEventListener('keydown', onConfirmKey, true))
               </div>
             </div>
             <div v-else class="empty-state card-empty-detail">
-              <LayoutGrid/><b>还没有桌面卡片</b><p>点击左侧「添加卡片」创建一张待办列表或项目泳道卡片。</p>
+              <LayoutGrid/><b>还没有桌面卡片</b><p>点击左侧「添加卡片」创建一张待办列表、项目泳道或日历卡片。</p>
             </div>
           </section>
         </div>
