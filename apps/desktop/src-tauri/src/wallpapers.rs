@@ -466,8 +466,176 @@ fn response(status: tauri::http::StatusCode, body: Vec<u8>, mime: &'static str) 
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
-/// Serves `http://wallpaper.localhost/single/<id>` and
-/// `http://wallpaper.localhost/folder/<folder-id>/<base64url-relative-path>`.
+fn error_response(status: tauri::http::StatusCode, body: &str) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::header;
+    tauri::http::Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(body.as_bytes().to_vec())
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+}
+
+enum ByteRange {
+    Whole,
+    Partial(u64, u64),
+    Unsatisfiable,
+}
+
+fn parse_range(header: Option<&str>, len: u64) -> ByteRange {
+    let Some(raw) = header else {
+        return ByteRange::Whole;
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return ByteRange::Whole;
+    };
+    let Some(first) = spec.split(',').next().map(str::trim) else {
+        return ByteRange::Unsatisfiable;
+    };
+    let Some((start_text, end_text)) = first.split_once('-') else {
+        return ByteRange::Unsatisfiable;
+    };
+    if len == 0 {
+        return ByteRange::Unsatisfiable;
+    }
+    if start_text.is_empty() {
+        let Ok(suffix) = end_text.parse::<u64>() else {
+            return ByteRange::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        let start = len.saturating_sub(suffix);
+        return ByteRange::Partial(start, len - 1);
+    }
+    let Ok(start) = start_text.parse::<u64>() else {
+        return ByteRange::Unsatisfiable;
+    };
+    if start >= len {
+        return ByteRange::Unsatisfiable;
+    }
+    let end = if end_text.is_empty() {
+        len - 1
+    } else {
+        match end_text.parse::<u64>() {
+            Ok(value) => value.min(len - 1),
+            Err(_) => return ByteRange::Unsatisfiable,
+        }
+    };
+    if end < start {
+        ByteRange::Unsatisfiable
+    } else {
+        ByteRange::Partial(start, end)
+    }
+}
+
+fn serve_engine(rest: &str, method: &tauri::http::Method, range: Option<&str>, thumb_width: Option<u32>) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::header;
+    if *method == tauri::http::Method::OPTIONS {
+        return tauri::http::Response::builder()
+            .status(tauri::http::StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "range, content-type")
+            .header(header::ACCESS_CONTROL_MAX_AGE, "600")
+            .body(Vec::new())
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+    }
+    if *method != tauri::http::Method::GET && *method != tauri::http::Method::HEAD {
+        return error_response(tauri::http::StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    let Some((id, relative)) = rest.split_once('/') else {
+        return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper not found");
+    };
+    let relative = if relative.is_empty() { "index.html" } else { relative };
+    let Some(path) = crate::wallpaper_engine::resolve_file(id, relative) else {
+        return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper not found");
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper could not be read");
+    };
+    if !meta.is_file() {
+        return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper not found");
+    }
+    let len = meta.len();
+    let mut mime = crate::wallpaper_engine::mime_for(&path);
+    let is_html = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| matches!(value.to_ascii_lowercase().as_str(), "html" | "htm"))
+        .unwrap_or(false);
+    let cache = if is_html { "no-store" } else { "private, max-age=3600" };
+    let head = *method == tauri::http::Method::HEAD;
+    match parse_range(range, len) {
+        ByteRange::Unsatisfiable => tauri::http::Response::builder()
+            .status(tauri::http::StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::CACHE_CONTROL, cache)
+            .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+            .body(Vec::new())
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        ByteRange::Partial(start, end) => {
+            let chunk_len = (end - start + 1) as usize;
+            let mut chunk = vec![0u8; chunk_len];
+            if !head {
+                use std::io::{Read, Seek, SeekFrom};
+                let Ok(mut file) = std::fs::File::open(&path) else {
+                    return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper could not be read");
+                };
+                if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut chunk).is_err() {
+                    return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper could not be read");
+                }
+            }
+            tauri::http::Response::builder()
+                .status(tauri::http::StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "content-length, content-range, accept-ranges")
+                .header(header::CACHE_CONTROL, cache)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
+                .header(header::CONTENT_LENGTH, chunk_len.to_string())
+                .body(chunk)
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+        }
+        ByteRange::Whole => {
+            let mut bytes = if head {
+                Vec::new()
+            } else {
+                match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return error_response(tauri::http::StatusCode::NOT_FOUND, "Wallpaper could not be read"),
+                }
+            };
+            if !head && thumb_width.is_some() && mime.starts_with("image/") {
+                if let Some(width) = thumb_width {
+                    if let Some(thumb) = thumbnail_bytes(&path, width) {
+                        bytes = thumb;
+                        mime = "image/jpeg";
+                    }
+                }
+            }
+            let body_len = if head { len } else { bytes.len() as u64 };
+            tauri::http::Response::builder()
+                .status(tauri::http::StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "content-length, content-range, accept-ranges")
+                .header(header::CACHE_CONTROL, cache)
+                .header(header::CONTENT_LENGTH, body_len.to_string())
+                .body(bytes)
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+        }
+    }
+}
+
+/// Serves `http://wallpaper.localhost/single/<id>`,
+/// `http://wallpaper.localhost/folder/<folder-id>/<base64url-relative-path>`
+/// and `http://wallpaper.localhost/we/<project-id>/<relative-path>`.
 ///
 /// The response is produced on a worker thread. A synchronous scheme handler
 /// blocks WebView2's UI thread while reading full-size wallpaper files, which
@@ -480,8 +648,30 @@ pub fn protocol<R: tauri::Runtime>(
 ) {
     let app = ctx.app_handle().clone();
     let request_path = request.uri().path().to_string();
+    let method = request.method().clone();
+    let range = request
+        .headers()
+        .get(tauri::http::header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let thumb_width = query_thumb_width(request.uri().query());
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some((bytes, mime)) = crate::wallpaper_engine::renderer_asset(&request_path) {
+            use tauri::http::header;
+            let reply = tauri::http::Response::builder()
+                .status(tauri::http::StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(if method == tauri::http::Method::HEAD { Vec::new() } else { bytes.to_vec() })
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+            responder.respond(reply);
+            return;
+        }
+        if let Some(rest) = request_path.strip_prefix("/we/") {
+            responder.respond(serve_engine(rest, &method, range.as_deref(), thumb_width));
+            return;
+        }
         let result = resolve_wallpaper(&app, &request_path);
         let reply = match result {
             Some((path, mime)) => {

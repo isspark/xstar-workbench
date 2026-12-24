@@ -10,6 +10,8 @@ type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boo
 type WallpaperItem={id:string;name:string;src:string;path:string;missing:boolean}
 type WallpaperFolder={id:string;name:string;path:string;missing:boolean;items:WallpaperItem[]}
 type WallpaperLibrary={singles:WallpaperItem[];folders:WallpaperFolder[]}
+type WeWallpaper={id:string;title:string;kind:string;src:string;preview:string|null;path:string}
+type WeLibrary={available:boolean;install_dir:string|null;wallpapers:WeWallpaper[];error:string|null}
 const props=defineProps<{
   page:'plugins'|'settings';plugins:Plugin[];safe:boolean;mode:DesktopMode;bar:boolean;dock:boolean;quiet:boolean;interval:number;monitorCard:MonitorCardConfig;dockTop:boolean;winDAppDesktop:boolean;hideNativeTaskbar:boolean
   keys:boolean;shortcuts:string[];auto:boolean|null;busy:boolean;initialTab?:string
@@ -69,10 +71,28 @@ function prefResizeKey(e:KeyboardEvent){
   else if(e.key==='End'){prefWidth.value=PREF_MAX;savePrefWidth();e.preventDefault()}
 }
 const wallpapers=ref<WallpaperLibrary>({singles:[],folders:[]})
+const engineWallpapers=ref<WeWallpaper[]>([]),engineAvailable=ref(false),engineLoading=ref(false)
+const engineKindLabels:Record<string,string>={scene:'场景',video:'视频',web:'网页',image:'图片'}
 function thumbSrc(src:string,width=320){return /^https?:/i.test(src)?`${src}${src.includes('?')?'&':'?'}thumb=1&w=${width}`:src}
 const wallpaperLoading=ref(false),wallpaperBusy=ref(''),wallpaperError=ref(''),wallpaperNotice=ref('')
 let wallpaperNoticeTimer=0
-const wallpaperEmpty=computed(()=>!wallpapers.value.singles.length&&!wallpapers.value.folders.length)
+const wallTab=ref<'engine'|'folders'|'singles'>('engine')
+const wallpaperEmpty=computed(()=>!wallpapers.value.singles.length&&!wallpapers.value.folders.length&&!engineWallpapers.value.length&&!engineLoading.value)
+function pickDefaultWallTab(){
+  if(wallTab.value==='engine'&&engineWallpapers.value.length)return
+  if(wallTab.value==='folders'&&wallpapers.value.folders.length)return
+  if(wallTab.value==='singles'&&wallpapers.value.singles.length)return
+  if(engineWallpapers.value.length)wallTab.value='engine'
+  else if(wallpapers.value.folders.length)wallTab.value='folders'
+  else if(wallpapers.value.singles.length)wallTab.value='singles'
+}
+async function loadEngineWallpapers(){
+  if(engineLoading.value)return
+  engineLoading.value=true
+  try{const view=await invoke<WeLibrary>('wallpaper_engine_scan');engineWallpapers.value=view.wallpapers;engineAvailable.value=view.available}
+  catch(e){/* keep local library usable even if Steam/WE discovery fails */}
+  finally{engineLoading.value=false}
+}
 const wallpaperImageCount=computed(()=>wallpapers.value.singles.length+wallpapers.value.folders.reduce((total,folder)=>total+folder.items.length,0))
 function notifyWallpaper(text:string){
   wallpaperNotice.value=text
@@ -82,7 +102,11 @@ function notifyWallpaper(text:string){
 async function loadWallpapers(){
   if(wallpaperLoading.value)return
   wallpaperLoading.value=true;wallpaperError.value=''
-  try{wallpapers.value=await invoke<WallpaperLibrary>('wallpaper_library')}
+  try{
+    const [library]=await Promise.all([invoke<WallpaperLibrary>('wallpaper_library'),loadEngineWallpapers()])
+    wallpapers.value=library
+    pickDefaultWallTab()
+  }
   catch(e){wallpaperError.value=String(e)}
   finally{wallpaperLoading.value=false}
 }
@@ -95,6 +119,7 @@ async function wallpaperAction(kind:'files'|'folder'|'refresh'){
       :kind==='folder'?await invoke<WallpaperLibrary>('wallpaper_add_folder')
       :await invoke<WallpaperLibrary>('wallpaper_library')
     wallpapers.value=view
+    if(kind==='refresh')void loadEngineWallpapers().then(pickDefaultWallTab)
     const after=view.singles.length+view.folders.length
     if(kind==='refresh')notifyWallpaper('壁纸库已刷新')
     else if(after===before)notifyWallpaper(kind==='files'?'没有新的壁纸可添加（可能已存在或已取消）':'没有新的文件夹可添加（可能已存在或已取消）')
@@ -176,7 +201,7 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
       </template>
       <template v-else-if="tab==='wallpapers'">
         <div class="wall-manager-head">
-          <div><b>壁纸库</b><span>在这里添加单张壁纸或文件夹，外观设置中可直接选择单张壁纸或整个文件夹作为壁纸来源。</span></div>
+          <div><b>壁纸库</b><span>统一管理本地图片、文件夹和 Wallpaper Engine 壁纸。Wallpaper Engine 会自动扫描本机已安装和已订阅的壁纸，应用请前往「外观 → 壁纸」。</span></div>
           <div class="wall-manager-actions">
             <button class="wall-add primary" :disabled="!!wallpaperBusy" @click="wallpaperAction('files')"><ImagePlus/>{{wallpaperBusy==='files'?'选择中…':'添加壁纸'}}</button>
             <button class="wall-add" :disabled="!!wallpaperBusy" @click="wallpaperAction('folder')"><FolderPlus/>{{wallpaperBusy==='folder'?'选择中…':'添加文件夹'}}</button>
@@ -196,40 +221,61 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
           </div>
         </div>
         <template v-else>
-          <div class="wall-summary"><span><b>{{wallpapers.folders.length}}</b> 个文件夹</span><span><b>{{wallpapers.singles.length}}</b> 张单独壁纸</span><span><b>{{wallpaperImageCount}}</b> 张图片</span></div>
-          <template v-if="wallpapers.folders.length">
-            <div class="pref-label">文件夹 <small>{{wallpapers.folders.length}} 个</small></div>
-            <div class="wall-folders">
-              <section v-for="folder in wallpapers.folders" :key="folder.id" class="wall-folder">
-                <header>
-                  <span class="wall-folder-icon"><FolderOpen/></span>
-                  <div><b>{{folder.name}}</b><small :title="folder.path">{{folder.path}} · {{folder.items.length}} 张</small></div>
-                  <button class="wall-remove" :disabled="!!wallpaperBusy" :aria-label="'移除文件夹 '+folder.name" title="移除文件夹" @click="removeWallpaperFolder(folder)"><Trash2/></button>
-                </header>
-                <p v-if="folder.missing" class="wall-folder-note">文件夹不存在或无法读取</p>
-                <p v-else-if="!folder.items.length" class="wall-folder-note">文件夹内没有支持的图片格式（JPG / PNG / WebP / GIF / BMP）</p>
-                <div v-else class="wall-thumbs">
-                  <figure v-for="item in folder.items" :key="item.id" :title="item.name">
-                    <img :src="thumbSrc(item.src)" :alt="item.name" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
-                    <figcaption>{{item.name}}</figcaption>
-                  </figure>
-                </div>
-              </section>
-            </div>
-          </template>
-          <template v-if="wallpapers.singles.length">
-            <div class="pref-label">单独壁纸 <small>{{wallpapers.singles.length}} 张</small></div>
-            <div class="wall-singles">
-              <figure v-for="item in wallpapers.singles" :key="item.id" class="wall-card" :title="item.path">
-                <div class="wall-card-img">
-                  <img v-if="!item.missing" :src="thumbSrc(item.src)" :alt="item.name" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
-                  <ImageIcon v-else/>
-                  <span v-if="item.missing" class="wall-missing">文件已丢失</span>
-                </div>
-                <figcaption><span>{{item.name}}</span><button class="wall-remove" :disabled="!!wallpaperBusy" aria-label="移除壁纸" title="移除壁纸" @click="removeWallpaperItem(item)"><Trash2/></button></figcaption>
-              </figure>
-            </div>
-          </template>
+          <div class="wall-summary"><span><b>{{engineWallpapers.length}}</b> 个 Wallpaper Engine 壁纸</span><span><b>{{wallpapers.folders.length}}</b> 个文件夹</span><span><b>{{wallpapers.singles.length}}</b> 张单独壁纸</span><span><b>{{wallpaperImageCount}}</b> 张图片</span></div>
+          <div class="wall-tabs" role="tablist" aria-label="壁纸来源">
+            <button type="button" role="tab" :aria-selected="wallTab==='engine'" :class="{active:wallTab==='engine'}" @click="wallTab='engine'"><Layers/>Wallpaper Engine<span class="tab-count">{{engineWallpapers.length}}</span></button>
+            <button type="button" role="tab" :aria-selected="wallTab==='folders'" :class="{active:wallTab==='folders'}" @click="wallTab='folders'"><FolderOpen/>文件夹<span class="tab-count">{{wallpapers.folders.length}}</span></button>
+            <button type="button" role="tab" :aria-selected="wallTab==='singles'" :class="{active:wallTab==='singles'}" @click="wallTab='singles'"><ImagePlus/>单张壁纸<span class="tab-count">{{wallpapers.singles.length}}</span></button>
+          </div>
+          <div class="wall-tab-panel">
+            <template v-if="wallTab==='engine'">
+              <p v-if="!engineWallpapers.length" class="wall-empty wall-empty-inline">{{engineLoading?'正在扫描 Wallpaper Engine 壁纸…':engineAvailable?'未发现已订阅或本地壁纸':'未检测到 Wallpaper Engine 安装或创意工坊内容'}}</p>
+              <div v-else class="wall-singles">
+                <figure v-for="item in engineWallpapers" :key="item.id" class="wall-card" :title="item.path">
+                  <div class="wall-card-img">
+                    <img v-if="item.preview||item.kind==='image'" :src="thumbSrc(item.preview||item.src)" :alt="item.title" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
+                    <ImageIcon v-else style="position:static;width:42px;height:42px;opacity:.5"/>
+                    <span class="wall-missing" style="left:8px;right:auto;background:#0c0d17d9;color:#fff">{{engineKindLabels[item.kind]||item.kind}}</span>
+                  </div>
+                  <figcaption><span>{{item.title}}</span></figcaption>
+                </figure>
+              </div>
+              <p class="field-help wall-tab-hint">Wallpaper Engine 壁纸在「外观 → 壁纸 → WE」中选择应用。</p>
+            </template>
+            <template v-else-if="wallTab==='folders'">
+              <p v-if="!wallpapers.folders.length" class="wall-empty wall-empty-inline">还没有添加文件夹，点击右上角「添加文件夹」选择本地壁纸目录。</p>
+              <div v-else class="wall-folders">
+                <section v-for="folder in wallpapers.folders" :key="folder.id" class="wall-folder">
+                  <header>
+                    <span class="wall-folder-icon"><FolderOpen/></span>
+                    <div><b>{{folder.name}}</b><small :title="folder.path">{{folder.path}} · {{folder.items.length}} 张</small></div>
+                    <button class="wall-remove" :disabled="!!wallpaperBusy" :aria-label="'移除文件夹 '+folder.name" title="移除文件夹" @click="removeWallpaperFolder(folder)"><Trash2/></button>
+                  </header>
+                  <p v-if="folder.missing" class="wall-folder-note">文件夹不存在或无法读取</p>
+                  <p v-else-if="!folder.items.length" class="wall-folder-note">文件夹内没有支持的图片格式（JPG / PNG / WebP / GIF / BMP）</p>
+                  <div v-else class="wall-thumbs">
+                    <figure v-for="item in folder.items" :key="item.id" :title="item.name">
+                      <img :src="thumbSrc(item.src)" :alt="item.name" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
+                      <figcaption>{{item.name}}</figcaption>
+                    </figure>
+                  </div>
+                </section>
+              </div>
+            </template>
+            <template v-else>
+              <p v-if="!wallpapers.singles.length" class="wall-empty wall-empty-inline">还没有添加单张壁纸，点击右上角「添加壁纸」选择图片文件。</p>
+              <div v-else class="wall-singles">
+                <figure v-for="item in wallpapers.singles" :key="item.id" class="wall-card" :title="item.path">
+                  <div class="wall-card-img">
+                    <img v-if="!item.missing" :src="thumbSrc(item.src)" :alt="item.name" loading="lazy" decoding="async" fetchpriority="low" draggable="false">
+                    <ImageIcon v-else/>
+                    <span v-if="item.missing" class="wall-missing">文件已丢失</span>
+                  </div>
+                  <figcaption><span>{{item.name}}</span><button class="wall-remove" :disabled="!!wallpaperBusy" aria-label="移除壁纸" title="移除壁纸" @click="removeWallpaperItem(item)"><Trash2/></button></figcaption>
+                </figure>
+              </div>
+            </template>
+          </div>
         </template>
       </template>
       <template v-else-if="tab==='dock'">
@@ -384,6 +430,15 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
 .wall-summary{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 4px}
 .wall-summary span{padding:5px 10px;border:1px solid var(--org-line);border-radius:999px;background:var(--surface);color:var(--org-muted);font-size:12px}
 .wall-summary b{color:var(--org-accent)}
+.wall-tabs{display:flex;gap:4px;padding:3px;margin:12px 0 14px;border:1px solid var(--org-line);border-radius:12px;background:var(--surface)}
+.center .wall-tabs button{display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;height:36px;padding:0 8px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--org-muted);font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer}
+.wall-tabs button svg{width:14px;height:14px;flex:none}
+.wall-tabs button .tab-count{font-size:10.5px;opacity:.72}
+.center .wall-tabs button:hover{color:inherit}
+.center .wall-tabs button.active{border-color:color-mix(in srgb,var(--org-accent) 32%,transparent);background:var(--org-tint);color:var(--org-accent)}
+.wall-tab-panel{min-width:0}
+.wall-empty-inline{padding:28px 16px}
+.wall-tab-hint{margin:12px 2px 0;color:var(--org-muted);font-size:11.5px;line-height:1.55}
 .pref-label small{margin-left:6px;font-weight:400;color:var(--org-muted)}
 .wall-folders{display:grid;gap:12px}
 .wall-folder{border:1px solid var(--org-line);border-radius:16px;background:var(--surface);overflow:hidden}
@@ -406,7 +461,8 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
 .wall-missing{position:absolute;left:8px;bottom:8px;padding:2px 6px;border-radius:6px;background:#1b1020dd;color:#ffb3bf;font-size:10px}
 .wall-card figcaption{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 10px}
 .wall-card figcaption>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
-@media(max-width:690px){.wall-manager-head{flex-direction:column}.wall-manager-actions{justify-content:flex-start;width:100%}.wall-thumbs{grid-template-columns:repeat(auto-fill,minmax(86px,1fr))}}
+@media(max-width:690px){.wall-manager-head{flex-direction:column}.wall-manager-actions{justify-content:flex-start;width:100%}.wall-thumbs{grid-template-columns:repeat(auto-fill,minmax(86px,1fr))}.center .wall-tabs button{gap:4px;padding:0 4px;font-size:11px}}
+@media(max-width:500px){.wall-tabs button .tab-count{display:none}.center .wall-tabs button svg{display:none}}
 @media(max-width:690px){.preferences{display:flex;flex-direction:column}.pref-resizer{display:none}.pref-sidebar{flex-direction:row;flex:none;padding:7px;border:0;scrollbar-width:thin}.pref-sidebar button{font-size:13px;padding:9px 11px;gap:6px}.pref-sidebar button[aria-pressed=true]::before{display:none}.catalog-tools{padding:12px}.catalog-scroll{padding-inline:12px}.catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.catalog article{padding:12px}.pref-scroll{padding-block:16px}}
 @media(max-width:580px){.pref-sidebar button{flex:1;justify-content:center;padding:9px 6px}.pref-sidebar button svg{display:none}.pref-sidebar button:last-child{margin-top:0}.pref-sidebar{gap:2px}}
 @media(prefers-reduced-motion:reduce){.native-panel *{transition:none!important;animation:none!important}}

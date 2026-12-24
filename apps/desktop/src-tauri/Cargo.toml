@@ -1,6 +1,6 @@
 [package]
 name = "xstar"
-version = "0.37.7"
+version = "0.37.11"
 edition = "2021"
 
 [build-dependencies]

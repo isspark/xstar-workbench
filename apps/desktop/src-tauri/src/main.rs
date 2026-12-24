@@ -21,6 +21,7 @@ mod todo_sync;
 mod fnmusic;
 mod power;
 mod wallpapers;
+mod wallpaper_engine;
 mod monitor;
 // Keep WebView2 renderers/audio alive while hidden, occluded or unfocused.
 // Wry replaces its defaults when custom arguments are supplied, so the default
@@ -430,7 +431,7 @@ fn move_desktop_dock(app:tauri::AppHandle,x:i32,y:i32)->R<bool>{bar::move_deskto
 fn main(){
  #[cfg(windows)]
  if native_taskbar::run_guard(){return;}
- tauri::Builder::default().register_asynchronous_uri_scheme_protocol("wallpaper",wallpapers::protocol).plugin(tauri_plugin_single_instance::init(|app,_,_|{let _=desktop::restore(app,false);})).plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent,None)).setup(|app|{
+ tauri::Builder::default().register_asynchronous_uri_scheme_protocol("wallpaper",wallpapers::protocol).register_asynchronous_uri_scheme_protocol("wallpaper-web",wallpapers::protocol).plugin(tauri_plugin_single_instance::init(|app,_,_|{let _=desktop::restore(app,false);})).plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent,None)).setup(|app|{
  let dir=home(app.handle())?;
  native_taskbar::recover(&dir);
  std::fs::create_dir_all(&dir).map_err(|_|"无法创建应用目录")?;let safe=std::env::args().any(|v|v=="--safe-mode");let mut st=Store::open(&dir.join("xstar.sqlite3"),safe)?;st.init_desktop()?;let is_safe=st.safe;
@@ -486,5 +487,5 @@ Ok(())})
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
   notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout,
   fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url,
-  wallpapers::wallpaper_library,wallpapers::wallpaper_add_files,wallpapers::wallpaper_add_folder,wallpapers::wallpaper_remove_single,wallpapers::wallpaper_remove_folder
+  wallpapers::wallpaper_library,wallpapers::wallpaper_add_files,wallpapers::wallpaper_add_folder,wallpapers::wallpaper_remove_single,wallpapers::wallpaper_remove_folder,wallpaper_engine::wallpaper_engine_scan
  ]).build(tauri::generate_context!()).expect("XStar 启动失败").run(|_,event|{if let tauri::RunEvent::Exit=event{EXITING.store(true,std::sync::atomic::Ordering::Relaxed);native_taskbar::shutdown();toast::shutdown();tray::stop();show_desktop::shutdown();attention::shutdown();bar::shutdown_hotkeys();}})}

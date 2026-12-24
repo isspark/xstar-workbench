@@ -15,9 +15,11 @@ const dockDefaults={dock:0,dockDirection:0,dockLogo:0,dockSize:37,dockOpacity:48
 const trayDockDefaults={trayDockEdge:0,trayDockStyle:0,trayDockColor:'#b9a8ff',trayDockSize:36,trayDockOpacity:92,trayDockBlur:24,trayDockRadius:20,trayDockBorder:20,trayDockShadow:36,trayDockGap:4,trayDockOffset:100,trayDockInset:12}
 const wallpaperDefaults={wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',photoName:''}
 let wallpaperLibrary={singles:[],folders:[]},wallpaperLibraryRequest=0
+let engineLibrary={available:false,installDir:'',wallpapers:[],loading:false,error:''},engineLibraryRequest=0
 function refreshWallpaperLibrary(){
   const invoke=window.__TAURI_INTERNALS__?.invoke
   if(!invoke)return Promise.resolve(wallpaperLibrary)
+  void refreshEngineLibrary()
   const request=++wallpaperLibraryRequest
   return Promise.resolve(invoke('wallpaper_library')).then(view=>{
     if(request!==wallpaperLibraryRequest)return wallpaperLibrary
@@ -26,16 +28,67 @@ function refreshWallpaperLibrary(){
     return wallpaperLibrary
   }).catch(()=>wallpaperLibrary)
 }
+function refreshEngineLibrary(){
+  const invoke=window.__TAURI_INTERNALS__?.invoke
+  if(!invoke){engineLibrary={available:false,installDir:'',wallpapers:[],loading:false,error:''};return Promise.resolve(engineLibrary)}
+  const request=++engineLibraryRequest
+  engineLibrary={...engineLibrary,loading:true,error:''}
+  if(typeof draft!=='undefined'&&draft)draw()
+  return Promise.resolve(invoke('wallpaper_engine_scan')).then(view=>{
+    if(request!==engineLibraryRequest)return engineLibrary
+    engineLibrary={available:!!view?.available,installDir:view?.install_dir||'',wallpapers:Array.isArray(view?.wallpapers)?view.wallpapers:[],loading:false,error:view?.error||''}
+    if(typeof draft!=='undefined'&&draft)draw()
+    return engineLibrary
+  }).catch(e=>{
+    if(request===engineLibraryRequest){
+      engineLibrary={...engineLibrary,loading:false,error:String(e)}
+      if(typeof draft!=='undefined'&&draft)draw()
+    }
+    return engineLibrary
+  })
+}
+let lastWeProgress=''
+window.addEventListener('message',event=>{
+  if(event.origin!=='http://wallpaper.localhost')return
+  const data=event.data
+  if(!data||typeof data!=='object')return
+  if(data.type==='xstar-we-progress'){
+    const loaded=Number(data.loaded)||0,total=Number(data.total)||0
+    const mb=value=>(value/1048576).toFixed(1)
+    const detail=total>0?`${Math.min(100,Math.round(loaded/total*100))}%（${mb(loaded)} / ${mb(total)} MB）`:`${mb(loaded)} MB`
+    const text=`正在加载 Wallpaper Engine 场景… ${detail}`
+    if(text!==lastWeProgress){lastWeProgress=text;toast(text)}
+    return
+  }
+  if(data.type==='xstar-we-ready'){
+    if(lastWeProgress&&document.body.classList.contains('editing'))toast('Wallpaper Engine 壁纸已加载')
+    lastWeProgress=''
+    return
+  }
+  if(data.type==='xstar-we-error'){
+    lastWeProgress=''
+    const detail=String(data.message||'').replace(/\s+/g,' ').slice(0,140)
+    toast(detail?`Wallpaper Engine 壁纸加载失败：${detail}`:'Wallpaper Engine 壁纸加载失败，已切换到默认壁纸')
+  }
+})
 function librarySingle(id){return (wallpaperLibrary.singles||[]).find(item=>item.id===id)}
 function libraryFolder(id){return (wallpaperLibrary.folders||[]).find(folder=>folder.id===id)}
+function engineBy(id){return (engineLibrary.wallpapers||[]).find(item=>item.id===id)}
+function libraryEngine(id){
+  const item=engineBy(id)
+  if(!item)return null
+  const slides=Array.isArray(item.slides)&&item.slides.length?item.slides:(item.kind==='image'?[item.src]:[])
+  return {...item,slides}
+}
 function wallpaperSourceOf(t){
-  if(['builtin','single','folder','file','local'].includes(t.wallpaperSource))return t.wallpaperSource
+  if(['builtin','single','folder','engine','file','local'].includes(t.wallpaperSource))return t.wallpaperSource
   return t.photo?'local':Array.isArray(t.wallpapers)&&t.wallpapers.length?(t.wallpaperFolderId?'folder':'file'):'builtin'
 }
 function wallpaperSourceLabel(t){
   const source=wallpaperSourceOf(t)
   if(source==='single'){const item=librarySingle(t.wallpaperSourceId);return item?.name||'壁纸管理壁纸'}
   if(source==='folder'){const folder=libraryFolder(t.wallpaperSourceId);return folder?`${folder.name} · ${folder.items.length} 张`:(t.wallpaperFolder||'壁纸文件夹')}
+  if(source==='engine'){const item=engineBy(t.wallpaperSourceId);return item?.title||t.wallpaperFolder||(Array.isArray(t.wallpapers)&&t.wallpapers[0]?.name)||'Wallpaper Engine 壁纸'}
   if(source==='local'||t.photo)return t.photoName||'单张本地图片'
   if(Array.isArray(t.wallpapers)&&t.wallpapers.length)return t.wallpaperFolder?`${t.wallpaperFolder} · ${t.wallpapers.length} 张`:`${t.wallpapers.length} 张图片`
   return wallNames[t.wall]||'内置壁纸'
@@ -65,25 +118,44 @@ function pickWallEffect(){
 }
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
+function wallpaperKind(current){return current?(current.kind||'image'):'builtin'}
+function engineRendererUrl(current){
+ const active=draft||s.theme
+ const rendererFit=['cover','contain','stretch','contain'][active?.photoFit??0]||'cover'
+ if(current.kind==='web')return `http://wallpaper.localhost/wallpaper-engine/renderer.html?type=web&fit=${rendererFit}&muted=true&src=${encodeURIComponent(current.src)}`
+ const base=String(current.src||'').replace(/\/[^/]*$/,'')
+ const entry=current.entry?`&src=${encodeURIComponent(current.entry)}`:''
+ return `http://wallpaper.localhost/wallpaper-engine/renderer.html?type=scene&fit=${rendererFit}&sceneFps=30&muted=true&mediaBase=${encodeURIComponent(base)}${entry}`
+}
 function applyWallpaper(wall,t,current){
- const key=current?`image:${current.src}`:`builtin:${t.wall}`
+ const kind=wallpaperKind(current)
+ const key=current?`${kind}:${current.src||current.weId||''}`:`builtin:${t.wall}`
  const fit=current?photoModes[t.photoFit??1][1]:'cover'
- const existing=wallLayer&&wallLayer.isConnected?wallLayer:([...wall.children].filter(el=>el.id!=='motion'&&(el.tagName==='IMG'||el.tagName==='CANVAS')).pop()||null)
+ const existing=wallLayer&&wallLayer.isConnected?wallLayer:([...wall.children].filter(el=>el.id!=='motion'&&['IMG','CANVAS','VIDEO','IFRAME'].includes(el.tagName)).pop()||null)
  if(!wallLayer&&existing){
   if(existing.tagName==='CANVAS'&&!current&&existing===getWall(t.wall)){wallLayer=existing;wallLayerKey=key;existing.classList.add('wall-layer','is-current')}
-  else if(existing.tagName==='IMG'&&current&&existing.getAttribute('src')===current.src){wallLayer=existing;wallLayerKey=key;existing.classList.add('wall-layer','is-current')}
+  else if(kind==='image'&&existing.tagName==='IMG'&&current&&existing.getAttribute('src')===current.src){wallLayer=existing;wallLayerKey=key;existing.classList.add('wall-layer','is-current')}
+  else if(existing.dataset.wallKey===key){wallLayer=existing;wallLayerKey=key;existing.classList.add('wall-layer','is-current')}
  }
- if(wallPending&&wallPendingKey===key){wallPending.style.objectFit=fit;return}
- if(wallLayer&&wallLayerKey===key){wallLayer.style.objectFit=fit;return}
+ if(wallPending&&wallPendingKey===key){if(kind==='image'||kind==='video')wallPending.style.objectFit=fit;return}
+ if(wallLayer&&wallLayerKey===key){if(kind==='image'||kind==='video')wallLayer.style.objectFit=fit;return}
  if(wallPending){wallPending.remove();wallPending=null;wallPendingKey=''}
  clearTimeout(wallCleanupTimer)
  if(existing&&!wallLayer)existing.classList.add('wall-layer')
- const next=current?new Image():getWall(t.wall)
+ const next=current?(kind==='image'?new Image():kind==='video'?document.createElement('video'):document.createElement('iframe')):getWall(t.wall)
  const auto=wallAutoSwitch
  const token=++wallTransitionToken
  next.classList.add('wall-layer','is-pending')
- if(current){next.alt='';next.decoding='async';next.src=current.src}
- next.style.objectFit=fit
+ if(current){
+  next.dataset.wallKey=key
+  next.style.objectFit=fit
+  if(kind==='image'){next.alt='';next.decoding='async';next.src=current.src}
+  else if(kind==='video'&&next.tagName==='VIDEO'){
+   next.muted=true;next.loop=true;next.playsInline=true;next.autoplay=true;next.preload='auto';next.setAttribute('aria-hidden','true');next.src=current.src
+  }else if(next.tagName==='IFRAME'){
+   next.setAttribute('aria-hidden','true');next.setAttribute('tabindex','-1');next.setAttribute('allow','autoplay');next.style.border='0';next.style.pointerEvents='none';next.src=engineRendererUrl(current,fit)
+  }
+ }
  const motion=wall.querySelector('#motion')
  wall.insertBefore(next,motion||null)
  wallPending=next;wallPendingKey=key
@@ -99,6 +171,7 @@ function applyWallpaper(wall,t,current){
   next.classList.add('is-current')
   if(!reduce)next.classList.add('is-entering')
   wallLayer=next;wallLayerKey=key;wallPending=null;wallPendingKey=''
+  if(next.tagName==='VIDEO'){next.play?.().catch(()=>{})}
   const finish=()=>{
    if(wallLayer!==next)return
    wallCleanupTimer=0
@@ -115,12 +188,25 @@ function applyWallpaper(wall,t,current){
   const start=()=>{
    if(started)return;started=true
    const go=()=>requestAnimationFrame(ready)
-   if(img.decode)img.decode().then(go).catch(go);else go()
+   if(kind==='image'&&img.decode)img.decode().then(go).catch(go);else go()
   }
-  if(img.complete&&img.naturalWidth>0)start()
-  else{
-   img.addEventListener('load',start,{once:true})
-   img.addEventListener('error',()=>{if(wallPending!==img)return;wallPending=null;wallPendingKey='';img.remove();wall.classList.remove('wall-auto')},{once:true})
+  if(kind==='image'){
+   if(img.complete&&img.naturalWidth>0)start()
+   else{
+    img.addEventListener('load',start,{once:true})
+    img.addEventListener('error',()=>{if(wallPending!==img)return;wallPending=null;wallPendingKey='';img.remove();wall.classList.remove('wall-auto')},{once:true})
+   }
+  }else if(kind==='video'){
+   const timeout=window.setTimeout(start,1800)
+   img.addEventListener('loadeddata',()=>{window.clearTimeout(timeout);start()},{once:true})
+   img.addEventListener('error',()=>{window.clearTimeout(timeout);if(wallPending!==img)return;wallPending=null;wallPendingKey='';img.remove();wall.classList.remove('wall-auto')},{once:true})
+   img.play?.().catch(()=>{})
+  }else{
+   let settled=false
+   const finishOnce=()=>{if(settled)return;settled=true;start()}
+   img.addEventListener('load',finishOnce,{once:true})
+   img.addEventListener('error',finishOnce,{once:true})
+   window.setTimeout(finishOnce,1800)
   }
  }else requestAnimationFrame(ready)
 }
@@ -136,7 +222,11 @@ function theme(){
   const wall=$('#wall')
   const wallpapers=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers:(t.photo?[{src:t.photo,name:'本地图片'}]:[])
   const current=wallpapers.length?wallpapers[wallpaperIndex%wallpapers.length]:null
-  applyWallpaper(wall,t,current)
+  try{applyWallpaper(wall,t,current)}
+  catch(error){
+   console.warn('XStar: wallpaper could not be applied',error)
+   wallPending=null;wallPendingKey=''
+  }
   const timerKey=JSON.stringify([wallpapers.map(v=>v.src),t.wallpaperMode,t.wallpaperInterval,t.wallpaperOrder])
   if(timerKey!==wallpaperTimerKey){clearInterval(wallpaperTimer);wallpaperTimerKey=timerKey;wallpaperIndex=0;if(wallpapers.length>1&&t.wallpaperMode===1)wallpaperTimer=window.setInterval(()=>{wallpaperIndex=t.wallpaperOrder===1?Math.floor(Math.random()*wallpapers.length):(wallpaperIndex+1)%wallpapers.length;wallAutoSwitch=true;try{theme()}finally{wallAutoSwitch=false}},Math.max(3,t.wallpaperInterval||12)*1000)}
  wall.style.filter=`${filters[t.tint]==='none'?'':filters[t.tint]} brightness(${100-t.dim}%)`
@@ -223,8 +313,9 @@ function selectField(key,arr,label='',current){
 }
 const thumbSrc=(src,width=360)=>/^https?:/i.test(src)?`${src}${src.includes('?')?'&':'?'}thumb=1&w=${width}`:src
 function thumbnail(t){
- const local=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers[0].src:t.photo
- const fit=local?photoModes[t.photoFit??1][1]:'cover'
+ const first=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers[0]:null
+ const local=first?(first.preview||((first.kind??'image')==='image'?first.src:''))||proof(t.wall):t.photo
+ const fit=t.photo||first?photoModes[t.photoFit??1][1]:'cover'
  return `<img loading="lazy" decoding="async" style="filter:${filters[t.tint]};object-fit:${fit}" alt="" src="${local?thumbSrc(local):proof(t.wall)}">`
 }
 function range(key,label){let [text,min,max,unit]=fields[key],v=key==='scale'?draft.positions[selected][2]:draft[key];label=label||text;return `<label class="slider">${label}<input aria-label="${label}" data-val="${key}" type="range" min="${min}" max="${max}" value="${v}"><span>${v}${unit}</span></label>`}
@@ -251,13 +342,17 @@ function panel(){
   const source=wallpaperSourceOf(t)
   const singles=wallpaperLibrary.singles||[]
   const folders=wallpaperLibrary.folders||[]
+  const engines=engineLibrary.wallpapers||[]
+  const engineKinds={scene:'场景',video:'视频',web:'网页',image:'图片'}
   const single=!local.length&&t.photo?{src:t.photo,name:t.photoName||'本地图片',single:true}:null
   const entries=local.length?local.map((v,i)=>({...v,index:i})):single?[{...single,index:0}]:[]
   const currentIndex=local.length?wallpaperIndex%local.length:0
-  const fromLibrary=source==='single'||source==='folder'
-  const sourceCover=t.photo||local[0]?.src||proof(t.wall)
-  const sourceKind=source==='builtin'?`内置壁纸 · ${wallNames[t.wall]||''}`:source==='folder'?`文件夹 · ${local.length} 张`:source==='single'?'单张壁纸':'本地图片'
-  const sourceView=wallSourceView||(source==='folder'?'folder':source==='single'?'single':'builtin')
+  const fromLibrary=source==='single'||source==='folder'||source==='engine'
+  const currentFirst=local[0]
+  const sourceCover=t.photo||(currentFirst?(currentFirst.preview||((currentFirst.kind??'image')==='image'?currentFirst.src:'')):'')||proof(t.wall)
+  const engineItem=source==='engine'?engineBy(t.wallpaperSourceId):null
+  const sourceKind=source==='builtin'?`内置壁纸 · ${wallNames[t.wall]||''}`:source==='folder'?`文件夹 · ${local.length} 张`:source==='single'?'单张壁纸':source==='engine'?`${engineKinds[engineItem?.kind]||'壁纸'} · Wallpaper Engine`:'本地图片'
+  const sourceView=wallSourceView||(source==='engine'?'engine':source==='folder'?'folder':source==='single'?'single':'builtin')
   const builtinGrid=`<div class="wall-grid builtin">${wallNames.map((name,i)=>`<button type="button" class="wall-tile${source==='builtin'&&t.wall===i?' active':''}" data-do="wall:${i}" aria-pressed="${source==='builtin'&&t.wall===i}" title="${esc(name)}"><img src="${proof(i)}" alt=""><span>${esc(name)}</span></button>`).join('')}</div>`
   const folderGrid=folders.length?`<div class="wall-folder-grid">${folders.map(folder=>{
    const cover=folder.items[0]?.src
@@ -268,9 +363,14 @@ function panel(){
    const active=source==='single'&&t.wallpaperSourceId===item.id
    return `<button type="button" class="wall-tile${active?' active':''}" data-do="wallSingle:${esc(item.id)}" aria-pressed="${active}" title="${esc(item.path||item.name)}"><img src="${esc(thumbSrc(item.src))}" alt="" loading="lazy" decoding="async" fetchpriority="low" draggable="false"><span>${esc(item.name)}</span></button>`
   }).join('')}</div>`:'<div class="wall-empty-note">还没有单独壁纸，可在「壁纸管理」中添加。</div>'
-  const queue=entries.length?`<div class="wall-queue">${entries.map(v=>`<div class="wall-item${v.index===currentIndex?' active':''}"><img src="${esc(thumbSrc(v.src))}" alt="" loading="lazy" decoding="async" draggable="false"><span title="${esc(v.name||'图片')}">${esc(v.name||'图片')}</span>${entries.length>1?`<button type="button" data-do="wallPick:${v.index}" aria-label="预览 ${esc(v.name||'图片')}" title="设为当前显示">${icon('eye')}</button>`:''}${fromLibrary?'':`<button type="button" data-do="${v.single?'wallRemoveSingle':'wallRemove:'+v.index}" aria-label="移除图片" title="移除">${icon('x')}</button>`}</div>`).join('')}</div>`:''
-  const sourceTabs=`<div class="source-tabs" role="tablist" aria-label="壁纸来源分类">${[['builtin','内置壁纸','image',wallNames.length],['folder','文件夹','folder',folders.length],['single','我的壁纸','image-plus',singles.length]].map(([id,label,ic,count])=>`<button type="button" class="${sourceView===id?'active':''}" data-do="wallSource:${id}" role="tab" aria-selected="${sourceView===id}">${icon(ic)}${label}<span class="tab-count">${count}</span></button>`).join('')}</div>`
-  const sourcePanel=sourceView==='builtin'?builtinGrid:sourceView==='folder'?folderGrid:singleGrid
+  const engineGrid=engines.length?`<div class="wall-grid">${engines.map(item=>{
+   const active=source==='engine'&&t.wallpaperSourceId===item.id
+   const cover=item.preview||((item.kind==='image')?item.src:'')
+   return `<button type="button" class="wall-tile engine${active?' active':''}" data-do="wallEngine:${esc(item.id)}" aria-pressed="${active}" title="${esc(item.path||item.title)}"><span class="wall-kind">${engineKinds[item.kind]||esc(item.kind)}</span>${cover?`<img src="${esc(thumbSrc(cover))}" alt="" loading="lazy" decoding="async" draggable="false">`:icon('image')}<span>${esc(item.title)}</span></button>`
+  }).join('')}</div>`:`<div class="wall-empty-note">${engineLibrary.loading?'正在扫描 Wallpaper Engine 壁纸…':engineLibrary.error?`扫描失败：${esc(engineLibrary.error)}`:'未检测到 Wallpaper Engine 壁纸。请确认已安装 Wallpaper Engine，并在 Steam 创意工坊订阅或下载了壁纸。'}</div>`
+  const queue=entries.length?`<div class="wall-queue">${entries.map(v=>{const cover=v.preview||((v.kind??'image')==='image'?v.src:'');return `<div class="wall-item${v.index===currentIndex?' active':''}"><img src="${esc(cover?thumbSrc(cover):proof(t.wall))}" alt="" loading="lazy" decoding="async" draggable="false"><span title="${esc(v.name||'图片')}">${esc(v.name||'图片')}</span>${entries.length>1?`<button type="button" data-do="wallPick:${v.index}" aria-label="预览 ${esc(v.name||'图片')}" title="设为当前显示">${icon('eye')}</button>`:''}${fromLibrary?'':`<button type="button" data-do="${v.single?'wallRemoveSingle':'wallRemove:'+v.index}" aria-label="移除图片" title="移除">${icon('x')}</button>`}</div>`}).join('')}</div>`:''
+  const sourceTabs=`<div class="source-tabs" role="tablist" aria-label="壁纸来源分类">${[['builtin','内置','image',wallNames.length],['folder','文件夹','folder',folders.length],['single','我的','image-plus',singles.length],['engine','WE','layers',engines.length]].map(([id,label,ic,count])=>`<button type="button" class="${sourceView===id?'active':''}" data-do="wallSource:${id}" role="tab" aria-selected="${sourceView===id}">${icon(ic)}${label}<span class="tab-count">${count}</span></button>`).join('')}</div>`
+  const sourcePanel=sourceView==='builtin'?builtinGrid:sourceView==='folder'?folderGrid:sourceView==='engine'?engineGrid:singleGrid
   const sourceBody=`<div class="source-current"><span class="source-thumb"><img src="${esc(thumbSrc(sourceCover))}" alt="" loading="lazy" decoding="async" style="filter:${filters[t.tint]}"></span><div><b>${esc(wallpaperSourceLabel(t))}</b><small>${sourceKind}</small></div><button type="button" class="wall-link-btn" data-do="openWallpapers">${icon('image-plus')}壁纸管理</button><button type="button" class="wall-refresh-btn" data-do="refreshWalls" title="刷新壁纸库" aria-label="刷新壁纸库">${icon('refresh-cw')}</button></div>${sourceTabs}<div class="source-panel">${sourcePanel}</div>`
   const displayBlocks=[]
   if(t.photo||local.length){
@@ -385,8 +485,20 @@ function run(cmd){
  case 'choose':return change((mine?s.saved:sets)[i])
  case 'style':return change({style:i,...material(i)})
  case 'color':return change({color:colors[i]})
-  case 'wallSource':wallSourceView=index;break
+  case 'wallSource':wallSourceView=index;if(index==='engine')void refreshEngineLibrary();break
   case 'wall':wallSourceView='';return change({wall:i,photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',tint:0})
+  case 'wallEngine':{
+   const item=libraryEngine(index);if(!item)break
+   let list
+   if(item.kind==='image'&&item.slides.length>1){
+    list=item.slides.map((src,i)=>({name:`${item.title} ${i+1}`,src,preview:src,kind:'image',weId:item.id}))
+   }else{
+    list=[{name:item.title,src:item.src,preview:item.preview||(item.kind==='image'?item.src:''),kind:item.kind,weId:item.id,entry:item.entry}]
+   }
+   wallSourceView='';wallpaperIndex=0
+   const interval=item.slide_interval_ms?Math.max(3,Math.min(3600,Math.round(item.slide_interval_ms/1000))):(draft.wallpaperInterval||12)
+   return change({photo:'',photoName:'',wallpapers:list,wallpaperMode:list.length>1?1:0,wallpaperFolder:item.title.slice(0,260),wallpaperFolderId:'',wallpaperSource:'engine',wallpaperSourceId:item.id,wallpaperOrder:draft.wallpaperOrder??0,wallpaperInterval:interval,tint:0})
+  }
   case 'wallSingle':{
    const item=librarySingle(index);if(!item)break
    wallSourceView='';wallpaperIndex=0
@@ -498,12 +610,12 @@ function validatePack(data){
   if(t.icons===2){t.icons=4;t.iconRadius=50}
   else if(t.icons===3){t.icons=4;t.iconRadius=0}
   const dataImage=/^data:image\/(?:jpeg|png|webp|gif);base64,[a-z0-9+/]+=*$/i
-  const libraryImage=/^http:\/\/wallpaper\.localhost\/(?:single\/[a-f0-9]{16,64}|folder\/[a-f0-9]{16,64}\/[A-Za-z0-9_-]+)$/
+  const libraryImage=/^http:\/\/wallpaper(?:-web)?\.localhost\/(?:(?:single\/[a-f0-9]{16,64}|folder\/[a-f0-9]{16,64}\/[A-Za-z0-9_-]+|we\/[a-f0-9]{16,64}\/[^\s"<>]+))$/
   const wallpaperImage=value=>dataImage.test(value)||libraryImage.test(value)
   if(data.version!==1||!t||typeof t.name!=='string'||!t.name.trim()||t.name.length>28||typeof t.color!=='string'||!/^#[\da-f]{6}$/i.test(t.color)||typeof t.photo!=='string'||(t.photo&&!dataImage.test(t.photo))||typeof t.photoName!=='string'||t.photoName.length>255)throw Error()
   if(!Array.isArray(t.wallpapers)||t.wallpapers.length>300||!Number.isInteger(t.wallpaperInterval)||t.wallpaperInterval<3||t.wallpaperInterval>3600||typeof t.wallpaperFolder!=='string'||t.wallpaperFolder.length>260||typeof t.wallpaperFolderId!=='string'||t.wallpaperFolderId.length>128||typeof t.wallpaperSourceId!=='string'||t.wallpaperSourceId.length>128||t.wallpapers.some(v=>!v||typeof v.name!=='string'||v.name.length>255||!wallpaperImage(v.src)))throw Error()
   const hasWallpaperSource=data.theme&&typeof data.theme==='object'&&Object.prototype.hasOwnProperty.call(data.theme,'wallpaperSource')
-  if(hasWallpaperSource&&!['builtin','single','folder','file','local'].includes(t.wallpaperSource))throw Error()
+  if(hasWallpaperSource&&!['builtin','single','folder','engine','file','local'].includes(t.wallpaperSource))throw Error()
   if(!hasWallpaperSource)t.wallpaperSource=t.photo?'local':t.wallpapers.length?(t.wallpaperFolderId?'folder':'file'):'builtin'
  for(let [k,n] of Object.entries(limits))if(!Number.isInteger(t[k])||t[k]<0||t[k]>n)throw Error()
  for(let [k,[,min,max]] of Object.entries(fields)){
