@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import {ChevronDown,CircleAlert,CircleCheck,Download,LoaderCircle,LogIn,LogOut,QrCode,RefreshCw,RotateCcw,Search,Trash2,Wrench,X} from 'lucide-vue-next'
+import {ChevronDown,CircleAlert,CircleCheck,CircleUserRound,Download,LoaderCircle,LogIn,LogOut,QrCode,RefreshCw,RotateCcw,Search,Store,Trash2,Wrench,X} from 'lucide-vue-next'
 
 type WorkshopItem={id:string;title:string;previewUrl:string;tags:string[];kind:string;subscriptions:number|null;favorited:number|null;timeCreated:number|null;timeUpdated:number|null;fileSize:number|null;creator:string|null;description:string|null;downloaded:boolean}
 type SearchResult={items:WorkshopItem[];total:number;page:number;pageSize:number;hasMore:boolean;truncated:boolean;degraded:boolean}
@@ -30,11 +30,13 @@ const guardCodes=reactive<Record<string,string>>({})
 const detailOpen=ref<Record<string,boolean>>({})
 const detailData=ref<Record<string,WorkshopItem>>({})
 const detailLoading=ref<Record<string,boolean>>({})
+const loginOpen=ref(false)
 const seenDone=new Set<string>()
-let pollTimer=0,qrPolling=false,downloadsInitialized=false
+let pollTimer=0,qrPolling=false,downloadsInitialized=false,credentialsInitialized=false
 
 const activeTasks=computed(()=>tasks.value.filter(t=>['queued','authenticating','downloading','installing'].includes(t.status)))
 const canSearch=computed(()=>!searching.value)
+const hasFinished=computed(()=>tasks.value.some(t=>!isActive(t.status)))
 
 function notify(text:string){notice.value=text;window.setTimeout(()=>{if(notice.value===text)notice.value=''},3200)}
 function fmtCount(value:number|null|undefined){
@@ -54,6 +56,7 @@ function cleanText(value:string){
 function isActive(status:string){return ['queued','authenticating','downloading','installing'].includes(status)}
 function activeTask(itemId:string){return tasks.value.find(t=>t.itemId===itemId&&isActive(t.status))}
 function taskPercent(itemId:string){return Math.round(activeTask(itemId)?.progress||0)}
+function clampPercent(value:number){return Math.max(0,Math.min(100,value))}
 
 async function loadTool(){
   try{const t=await invoke<ToolStatus>('workshop_tool_status');tool.value=t}
@@ -64,6 +67,10 @@ async function loadCredentials(){
     const status=await invoke<CredentialsStatus>('workshop_credentials_status')
     cred.value=status
     if(!credForm.username&&status.username)credForm.username=status.username
+    if(!credentialsInitialized){
+      credentialsInitialized=true
+      loginOpen.value=!status.configured||!status.hasToken
+    }
   }catch(e){actionError.value=String(e)}
 }
 async function loadDownloads(){
@@ -151,6 +158,7 @@ async function clearCredentials(){
 }
 async function startQr(){
   actionError.value=''
+  loginOpen.value=true
   try{
     qr.value=await invoke<QrSnapshot>('workshop_login_qr_start')
     pollQr()
@@ -249,92 +257,155 @@ onBeforeUnmount(()=>{window.clearInterval(pollTimer)})
 
 <template>
   <section class="ws-panel">
-    <header class="ws-head">
-      <div>
-        <h3><Download :size="16"/>Steam 创意工坊</h3>
+    <header class="ws-hero">
+      <div class="ws-hero-copy">
+        <span class="ws-eyebrow"><Store/>Wallpaper Engine 创意工坊</span>
+        <h3>Steam 创意工坊</h3>
         <p>在线搜索 Wallpaper Engine 创意工坊作品，登录 Steam 后通过 DepotDownloader 下载到本地壁纸库。</p>
       </div>
-      <div class="ws-tool" :class="{ready:tool.installed,error:!!tool.error}">
-        <span class="ws-tool-state">
-          <LoaderCircle v-if="tool.installing" :size="14" class="ws-spin"/>
-          <CircleCheck v-else-if="tool.installed" :size="14"/>
-          <CircleAlert v-else :size="14"/>
-          {{tool.installing?`正在安装下载工具 ${Math.round(tool.progress*100)}%`:tool.installed?`下载工具已就绪${tool.version?` · ${tool.version}`:''}`:'尚未安装下载工具'}}
-        </span>
-        <button v-if="!tool.installed" type="button" class="ws-btn primary" :disabled="tool.installing||!tool.platformSupported" @click="installTool">
-          <Wrench :size="14"/>{{tool.installing?'安装中…':'安装 DepotDownloader'}}
+      <div class="ws-status-grid">
+        <div class="ws-status-card" :class="{ok:tool.installed,err:!!tool.error}">
+          <span class="ws-status-icon">
+            <LoaderCircle v-if="tool.installing" class="ws-spin"/>
+            <CircleCheck v-else-if="tool.installed"/>
+            <CircleAlert v-else/>
+          </span>
+          <div class="ws-status-copy">
+            <b>下载工具</b>
+            <small>{{tool.installing?`正在安装 DepotDownloader ${Math.round(tool.progress*100)}%`:tool.installed?`DepotDownloader 已就绪${tool.version?` · ${tool.version}`:''}`:'尚未安装 DepotDownloader'}}</small>
+          </div>
+          <button v-if="!tool.installed" type="button" class="ws-btn primary small" :disabled="tool.installing||!tool.platformSupported" @click="installTool">
+            <LoaderCircle v-if="tool.installing" class="ws-spin"/><Wrench v-else/>{{tool.installing?'安装中…':'安装'}}
+          </button>
+          <button v-else type="button" class="ws-icon-btn" title="重新检测下载工具" aria-label="重新检测下载工具" @click="loadTool"><RefreshCw/></button>
+          <div v-if="tool.installing" class="ws-tool-progress"><i :style="{width:`${clampPercent(tool.progress*100)}%`}"/></div>
+        </div>
+        <button type="button" class="ws-status-card ws-account-trigger" :class="{ok:cred.hasToken,open:loginOpen}" :aria-expanded="loginOpen" @click="loginOpen=!loginOpen">
+          <span class="ws-status-icon">
+            <CircleCheck v-if="cred.hasToken"/>
+            <CircleUserRound v-else/>
+          </span>
+          <div class="ws-status-copy">
+            <b>Steam 账号</b>
+            <small v-if="cred.hasToken">已保存登录令牌{{cred.username?` · ${cred.username}`:''}}</small>
+            <small v-else-if="cred.configured">已配置{{cred.username?` · ${cred.username}`:''}}</small>
+            <small v-else>未登录，点击展开登录</small>
+          </div>
+          <ChevronDown class="ws-chev" :class="{open:loginOpen}"/>
         </button>
-        <button v-else type="button" class="ws-btn ghost" title="重新检测下载工具" aria-label="重新检测下载工具" @click="loadTool"><RefreshCw :size="14"/></button>
       </div>
     </header>
 
-    <div v-if="tool.error" class="ws-banner error" role="alert"><CircleAlert :size="15"/>{{tool.error}}</div>
-    <div v-if="actionError" class="ws-banner error" role="alert"><CircleAlert :size="15"/>{{actionError}}<button type="button" class="ws-x" aria-label="关闭提示" @click="actionError=''"><X :size="14"/></button></div>
-    <div v-if="notice" class="ws-banner ok" role="status"><CircleCheck :size="15"/>{{notice}}</div>
+    <div v-if="tool.error" class="ws-banner error" role="alert"><CircleAlert/>{{tool.error}}</div>
+    <div v-if="actionError" class="ws-banner error" role="alert"><CircleAlert/>{{actionError}}<button type="button" class="ws-x" aria-label="关闭提示" @click="actionError=''"><X/></button></div>
+    <div v-if="notice" class="ws-banner ok" role="status"><CircleCheck/>{{notice}}</div>
 
-    <div class="ws-login">
-      <div class="ws-login-status">
+    <div v-if="loginOpen" class="ws-login">
+      <div class="ws-login-head">
         <div class="ws-login-title">
           <b>Steam 登录</b>
-          <span v-if="cred.hasToken" class="ws-pill ok"><CircleCheck :size="12"/>已保存登录令牌</span>
-          <span v-else-if="cred.configured" class="ws-pill"><LogIn :size="12"/>{{cred.username?'已配置账号':'已配置'}}</span>
+          <span v-if="cred.hasToken" class="ws-pill ok"><CircleCheck/>已保存登录令牌</span>
+          <span v-else-if="cred.configured" class="ws-pill"><LogIn/>{{cred.username?'已配置账号':'已配置'}}</span>
           <span v-else class="ws-pill muted">未登录</span>
         </div>
         <p>下载创意工坊需要拥有 Wallpaper Engine 的 Steam 账号。可保存账号密码（经 Windows DPAPI 加密），或使用 Steam 手机应用扫码登录。</p>
       </div>
       <div class="ws-cred-form">
-        <input v-model="credForm.username" type="text" autocomplete="username" placeholder="Steam 账号名" aria-label="Steam 账号名">
-        <input v-model="credForm.password" type="password" autocomplete="current-password" :placeholder="cred.passwordSaved?'已保存密码（留空则不变）':'Steam 密码（可选）'" aria-label="Steam 密码">
-        <button type="button" class="ws-btn primary" @click="saveCredentials"><LogIn :size="14"/>保存</button>
-        <button type="button" class="ws-btn" @click="startQr" :disabled="!tool.installed||qr.status==='pending'"><QrCode :size="14"/>{{qr.status==='pending'?'获取中…':'扫码登录'}}</button>
-        <button v-if="cred.configured" type="button" class="ws-btn ghost" title="清除已保存的账号、密码与登录令牌" @click="clearCredentials"><LogOut :size="14"/>清除登录</button>
+        <label class="ws-field">
+          <span>Steam 账号名</span>
+          <input v-model="credForm.username" type="text" autocomplete="username" placeholder="输入 Steam 账号名">
+        </label>
+        <label class="ws-field">
+          <span>密码</span>
+          <input v-model="credForm.password" type="password" autocomplete="current-password" :placeholder="cred.passwordSaved?'已保存密码（留空则不变）':'Steam 密码（可选）'">
+        </label>
+        <div class="ws-cred-actions">
+          <button type="button" class="ws-btn primary" @click="saveCredentials"><LogIn/>保存登录</button>
+          <button type="button" class="ws-btn" @click="startQr" :disabled="!tool.installed||qr.status==='pending'"><QrCode/>{{qr.status==='pending'?'获取二维码中…':'扫码登录'}}</button>
+          <button v-if="cred.configured" type="button" class="ws-btn ghost danger" title="清除已保存的账号、密码与登录令牌" @click="clearCredentials"><LogOut/>清除登录</button>
+        </div>
       </div>
       <div v-if="qr.status==='pending'||qr.status==='error'" class="ws-qr-box">
         <div class="ws-qr-head">
           <b>{{qr.statusText||'Steam 扫码登录'}}</b>
           <span v-if="qr.status==='pending'">请使用 Steam 手机应用扫码确认（约 75 秒内有效）</span>
-          <button v-if="qr.status==='pending'" type="button" class="ws-btn ghost" @click="cancelQr"><X :size="14"/>取消</button>
+          <button v-if="qr.status==='pending'" type="button" class="ws-btn small ghost" @click="cancelQr"><X/>取消</button>
         </div>
         <pre v-if="qr.status==='pending'&&qr.qrLines.length" class="ws-qr" aria-label="Steam 登录二维码">{{qr.qrLines.join('\n')}}</pre>
-        <p v-else-if="qr.status==='pending'" class="ws-qr-wait"><LoaderCircle :size="14" class="ws-spin"/>正在生成二维码…</p>
-        <p v-else-if="qr.error" class="ws-banner error"><CircleAlert :size="14"/>{{qr.error}}</p>
+        <p v-else-if="qr.status==='pending'" class="ws-qr-wait"><LoaderCircle class="ws-spin"/>正在生成二维码…</p>
+        <p v-else-if="qr.error" class="ws-banner error"><CircleAlert/>{{qr.error}}</p>
+      </div>
+    </div>
+
+    <div v-if="activeTasks.length" class="ws-active-strip">
+      <div class="ws-active-strip-head">
+        <LoaderCircle class="ws-spin"/>
+        <b>正在处理 {{activeTasks.length}} 个下载任务</b>
+        <span>最多同时 {{maxConcurrent}} 个</span>
+      </div>
+      <div class="ws-active-list">
+        <div v-for="task in activeTasks" :key="task.id" class="ws-active-item">
+          <span :title="task.title">{{task.title}}</span>
+          <div class="ws-progress"><i :style="{width:`${clampPercent(task.progress)}%`}"/></div>
+          <small>{{statusLabels[task.status]||task.status}} {{Math.round(task.progress)}}%</small>
+        </div>
       </div>
     </div>
 
     <div class="ws-search">
-      <form class="ws-search-row" @submit.prevent="submitSearch">
+      <form class="ws-search-form" @submit.prevent="submitSearch">
         <label class="ws-search-input">
-          <Search :size="15"/>
+          <Search/>
           <input v-model="query" type="search" placeholder="搜索创意工坊壁纸名称、作者或关键词…" aria-label="搜索创意工坊">
         </label>
-        <select v-model="kind" aria-label="作品类型" @change="submitSearch">
-          <option v-for="[value,label] in kindOptions" :key="value" :value="value">{{label}}</option>
-        </select>
-        <select v-model="sort" aria-label="排序方式" @change="submitSearch">
-          <option v-for="[value,label] in sortOptions" :key="value" :value="value">{{label}}</option>
-        </select>
-        <select v-model.number="days" aria-label="发布时间" @change="submitSearch">
-          <option :value="0">不限时间</option>
-          <option :value="7">最近 7 天</option>
-          <option :value="30">最近 30 天</option>
-          <option :value="90">最近 90 天</option>
-        </select>
-        <button type="submit" class="ws-btn primary" :disabled="!canSearch">
-          <LoaderCircle v-if="searching" :size="14" class="ws-spin"/><Search v-else :size="14"/>{{searching?'搜索中…':'搜索'}}
+        <button type="submit" class="ws-btn primary ws-search-submit" :disabled="!canSearch">
+          <LoaderCircle v-if="searching" class="ws-spin"/><Search v-else/>{{searching?'搜索中…':'搜索'}}
         </button>
       </form>
-      <div v-if="searched" class="ws-result-meta">
-        <span v-if="total">共约 {{fmtCount(total)}} 个结果 · 当前显示 {{results.length}} 个</span>
-        <span v-else>没有找到匹配的创意工坊壁纸</span>
-        <span v-if="degraded" class="ws-degraded"><CircleAlert :size="12"/>详情接口暂时不可用，仅显示基础信息</span>
+      <div class="ws-filters">
+        <label class="ws-select">
+          <select v-model="kind" aria-label="作品类型" @change="submitSearch">
+            <option v-for="[value,label] in kindOptions" :key="value" :value="value">{{label}}</option>
+          </select>
+          <ChevronDown/>
+        </label>
+        <label class="ws-select">
+          <select v-model="sort" aria-label="排序方式" @change="submitSearch">
+            <option v-for="[value,label] in sortOptions" :key="value" :value="value">{{label}}</option>
+          </select>
+          <ChevronDown/>
+        </label>
+        <label class="ws-select">
+          <select v-model.number="days" aria-label="发布时间" @change="submitSearch">
+            <option :value="0">不限时间</option>
+            <option :value="7">最近 7 天</option>
+            <option :value="30">最近 30 天</option>
+            <option :value="90">最近 90 天</option>
+          </select>
+          <ChevronDown/>
+        </label>
       </div>
-      <div v-if="searchError" class="ws-banner error" role="alert"><CircleAlert :size="15"/>{{searchError}}</div>
-      <div v-if="results.length" class="ws-grid">
-        <article v-for="item in results" :key="item.id" class="ws-card">
+      <div v-if="searched&&(total||degraded)" class="ws-result-meta">
+        <span v-if="total">共约 {{fmtCount(total)}} 个结果 · 已加载 {{results.length}} 个</span>
+        <span v-if="degraded" class="ws-degraded"><CircleAlert/>详情接口暂时不可用，仅显示基础信息</span>
+      </div>
+      <div v-if="searchError" class="ws-banner error" role="alert"><CircleAlert/>{{searchError}}</div>
+
+      <div v-if="searching&&!results.length" class="ws-skeletons" aria-hidden="true">
+        <div v-for="n in 8" :key="n" class="ws-skeleton"><i/><div><b/><span/></div></div>
+      </div>
+      <div v-else-if="searched&&!searching&&!results.length&&!searchError" class="ws-empty-state">
+        <span class="ws-empty-icon"><Search/></span>
+        <b>没有找到匹配的作品</b>
+        <p>换个关键词，或放宽类型和发布时间筛选再试试。</p>
+      </div>
+      <div v-else-if="results.length" class="ws-grid">
+        <article v-for="item in results" :key="item.id" class="ws-card" :class="{expanded:detailOpen[item.id]}">
           <div class="ws-cover">
             <img v-if="item.previewUrl" :src="item.previewUrl" :alt="item.title" loading="lazy" decoding="async">
+            <Store v-else/>
             <span class="ws-kind">{{kindLabels[item.kind]||item.kind}}</span>
-            <span v-if="item.downloaded" class="ws-owned"><CircleCheck :size="11"/>已下载</span>
+            <span v-if="item.downloaded" class="ws-owned"><CircleCheck/>已下载</span>
           </div>
           <div class="ws-card-body">
             <b class="ws-card-title" :title="item.title">{{item.title}}</b>
@@ -346,18 +417,18 @@ onBeforeUnmount(()=>{window.clearInterval(pollTimer)})
               <span v-for="tag in item.tags.slice(0,4)" :key="tag">{{tag}}</span>
             </div>
             <div class="ws-card-actions">
-              <button v-if="activeTask(item.id)" type="button" class="ws-btn small" disabled>
-                <LoaderCircle :size="13" class="ws-spin"/>{{taskPercent(item.id)}}%
+              <button v-if="activeTask(item.id)" type="button" class="ws-btn small primary" disabled>
+                <LoaderCircle class="ws-spin"/>{{taskPercent(item.id)}}%
               </button>
               <button v-else type="button" class="ws-btn small primary" :disabled="tool.installing" @click="downloadItem(item)">
-                <Download :size="13"/>{{item.downloaded?'重新下载':'下载'}}
+                <Download/>{{item.downloaded?'重新下载':'下载'}}
               </button>
-              <button type="button" class="ws-btn small ghost" @click="toggleDetail(item)">
+              <button type="button" class="ws-btn small ghost" :aria-expanded="!!detailOpen[item.id]" @click="toggleDetail(item)">
                 {{detailOpen[item.id]?'收起':'详情'}}
               </button>
             </div>
             <div v-if="detailOpen[item.id]" class="ws-detail">
-              <p v-if="detailLoading[item.id]"><LoaderCircle :size="13" class="ws-spin"/>正在读取详情…</p>
+              <p v-if="detailLoading[item.id]"><LoaderCircle class="ws-spin"/>正在读取详情…</p>
               <p v-else>{{descriptionOf(item)||'该作品没有填写简介。'}}</p>
               <small v-if="item.creator">作者 ID：{{item.creator}} · 作品 ID：{{item.id}}</small>
             </div>
@@ -366,28 +437,31 @@ onBeforeUnmount(()=>{window.clearInterval(pollTimer)})
       </div>
       <div v-if="hasMore" class="ws-more">
         <button type="button" class="ws-btn" :disabled="searching" @click="loadMore">
-          <LoaderCircle v-if="searching" :size="14" class="ws-spin"/><ChevronDown v-else :size="14"/>加载更多
+          <LoaderCircle v-if="searching" class="ws-spin"/><ChevronDown v-else/>加载更多
         </button>
       </div>
     </div>
 
-    <div class="ws-downloads">
-      <header class="ws-subhead">
-        <div>
-          <b>下载管理</b>
-          <span v-if="activeTasks.length">正在处理 {{activeTasks.length}} 个任务（最多同时 {{maxConcurrent}} 个）</span>
-          <span v-else>下载完成后会自动安装并出现在上方 Wallpaper Engine 壁纸列表中</span>
+    <section class="ws-downloads">
+      <header class="ws-downloads-head">
+        <div class="ws-downloads-title">
+          <span class="ws-section-icon"><Download/></span>
+          <div>
+            <h3>下载管理 <span v-if="tasks.length" class="ws-badge">{{tasks.length}}</span><span v-if="activeTasks.length" class="ws-badge active">{{activeTasks.length}} 进行中</span></h3>
+            <p>下载完成后会自动安装并出现在上方 Wallpaper Engine 壁纸列表中。</p>
+          </div>
         </div>
-        <button v-if="tasks.some(t=>!isActive(t.status))" type="button" class="ws-btn small ghost" @click="clearFinished">清除已完成记录</button>
+        <button v-if="hasFinished" type="button" class="ws-btn small ghost" @click="clearFinished">清除已完成记录</button>
       </header>
       <p v-if="!tasks.length" class="ws-empty">还没有下载任务。搜索创意工坊并点击「下载」开始。</p>
       <div v-else class="ws-task-list">
         <div v-for="task in tasks" :key="task.id" class="ws-task" :class="task.status">
           <div class="ws-task-top">
             <b :title="task.title">{{task.title}}</b>
+            <span v-if="isActive(task.status)" class="ws-task-percent">{{Math.round(task.progress)}}%</span>
             <span class="ws-task-status">{{statusLabels[task.status]||task.status}}</span>
           </div>
-          <div class="ws-progress"><i :style="{width:`${Math.max(0,Math.min(100,task.progress))}%`}"/></div>
+          <div v-if="isActive(task.status)||task.status==='done'" class="ws-progress"><i :style="{width:`${clampPercent(task.progress)}%`}"/></div>
           <p class="ws-task-msg">{{task.error||task.message}}</p>
           <form v-if="task.guard" class="ws-guard" @submit.prevent="submitGuard(task)">
             <span>{{task.guard}}</span>
@@ -395,100 +469,185 @@ onBeforeUnmount(()=>{window.clearInterval(pollTimer)})
             <button type="submit" class="ws-btn small primary">提交</button>
           </form>
           <div class="ws-task-actions">
-            <button v-if="isActive(task.status)" type="button" class="ws-btn small ghost" @click="cancelTask(task)"><X :size="13"/>取消</button>
-            <button v-if="task.status==='failed'||task.status==='canceled'" type="button" class="ws-btn small" @click="retryTask(task)"><RotateCcw :size="13"/>重试</button>
-            <button v-if="task.status==='done'" type="button" class="ws-btn small ghost danger" @click="removeTask(task,true)"><Trash2 :size="13"/>删除壁纸文件</button>
+            <button v-if="isActive(task.status)" type="button" class="ws-btn small ghost" @click="cancelTask(task)"><X/>取消</button>
+            <button v-if="task.status==='failed'||task.status==='canceled'" type="button" class="ws-btn small" @click="retryTask(task)"><RotateCcw/>重试</button>
+            <button v-if="task.status==='done'" type="button" class="ws-btn small ghost danger" @click="removeTask(task,true)"><Trash2/>删除壁纸文件</button>
             <button v-if="!isActive(task.status)" type="button" class="ws-btn small ghost" @click="removeTask(task,false)">移除记录</button>
           </div>
         </div>
       </div>
-    </div>
+    </section>
   </section>
 </template>
 
 <style scoped>
-.ws-panel{padding:16px;border:1px solid var(--org-line,#ffffff1f);border-radius:16px;background:var(--surface,#ffffff08);display:grid;gap:14px;min-width:0}
-.ws-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
-.ws-head h3{margin:0 0 5px;display:flex;align-items:center;gap:7px;font-size:15px}
-.ws-head p,.ws-login p,.ws-subhead span{margin:0;color:var(--org-muted,#9aa0b4);font-size:12px;line-height:1.55}
-.ws-tool{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ws-tool-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--org-muted,#9aa0b4)}
-.ws-tool.ready .ws-tool-state{color:#4ade80}
-.ws-tool.error .ws-tool-state{color:#f87171}
-.ws-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 12px;border:1px solid var(--org-line,#ffffff24);border-radius:9px;background:var(--surface,#ffffff0d);color:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
-.ws-btn:hover:not(:disabled){border-color:var(--org-accent,#8b9cff);color:var(--org-accent,#8b9cff)}
-.ws-btn:disabled{opacity:.55;cursor:default}
-.ws-btn.primary{border-color:color-mix(in srgb,var(--org-accent,#8b9cff) 55%,transparent);background:color-mix(in srgb,var(--org-accent,#8b9cff) 20%,transparent);color:var(--org-accent,#8b9cff)}
-.ws-btn.ghost{background:transparent}
-.ws-btn.danger:hover:not(:disabled){border-color:#f87171;color:#f87171}
-.ws-btn.small{height:29px;padding:0 9px;font-size:11.5px;border-radius:8px}
-.ws-x{margin-left:auto;display:grid;place-items:center;border:0;background:transparent;color:inherit;cursor:pointer;padding:2px}
-.ws-banner{display:flex;align-items:center;gap:7px;padding:8px 10px;border-radius:9px;font-size:12px;line-height:1.45}
+.ws-panel{--ws-line:var(--org-line,#ffffff1f);--ws-muted:var(--org-muted,#9aa0b4);--ws-accent:var(--org-accent,#8b9cff);--ws-tint:color-mix(in srgb,var(--ws-accent) 13%,transparent);--ws-card:var(--surface,#ffffff08);--ws-field:color-mix(in srgb,currentColor 4%,transparent);display:grid;gap:14px;min-width:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;backdrop-filter:none;color:inherit}
+.ws-panel :deep(svg){width:15px;height:15px;flex:none}
+.ws-panel p{margin:0;opacity:1}
+.ws-panel small{display:block;margin-top:0;font-size:inherit;font-weight:400;line-height:inherit;white-space:normal;overflow:visible;text-overflow:clip;opacity:1}
+.ws-panel h3{display:block;margin:0;font-size:inherit;font-weight:600}
+.ws-panel input{margin:0;width:auto}
+.ws-panel form{margin:0}
+.ws-panel pre{overflow-wrap:normal}
+.ws-hero{display:grid;gap:14px;height:auto;min-height:0;align-items:stretch;padding:16px;border:1px solid var(--ws-line);border-radius:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--ws-accent) 10%,transparent),transparent 58%),var(--ws-card);min-width:0}
+.ws-hero-copy{display:grid;gap:5px;min-width:0}
+.ws-eyebrow{display:inline-flex;align-items:center;gap:6px;color:var(--ws-accent);font-size:11px;font-weight:600;letter-spacing:.02em}
+.ws-hero h3{margin:0;font-size:16px;font-weight:600}
+.ws-hero-copy p{max-width:680px;color:var(--ws-muted);font-size:12px;line-height:1.6}
+.ws-status-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ws-status-card{position:relative;display:flex;align-items:center;gap:10px;min-width:0;padding:10px 11px;border:1px solid var(--ws-line);border-radius:12px;background:color-mix(in srgb,currentColor 3%,transparent);color:inherit;text-align:left}
+.ws-panel .ws-account-trigger{width:100%;height:auto;min-height:0;padding:10px 11px;border-radius:12px;background:color-mix(in srgb,currentColor 3%,transparent);color:inherit;font-size:12px;white-space:normal;text-align:left;cursor:pointer;transition:border-color .15s,background .15s}
+.ws-panel .ws-account-trigger:hover,.ws-panel .ws-account-trigger.open{border-color:color-mix(in srgb,var(--ws-accent) 38%,transparent);background:color-mix(in srgb,var(--ws-accent) 5%,transparent)}
+.ws-status-icon{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;background:color-mix(in srgb,currentColor 7%,transparent);color:var(--ws-muted)}
+.ws-status-card.ok .ws-status-icon{background:color-mix(in srgb,#4ade80 16%,transparent);color:#4ade80}
+.ws-status-card.err .ws-status-icon{background:color-mix(in srgb,#f87171 16%,transparent);color:#f87171}
+.ws-status-copy{display:grid;gap:1px;min-width:0;flex:1}
+.ws-status-copy b{font-size:12.5px;font-weight:600}
+.ws-status-copy small{overflow:hidden;color:var(--ws-muted);font-size:11px;line-height:1.45;text-overflow:ellipsis;white-space:nowrap}
+.ws-chev{color:var(--ws-muted);transition:transform .18s}
+.ws-chev.open{transform:rotate(180deg)}
+.ws-tool-progress{position:absolute;left:11px;right:11px;bottom:5px;height:3px;border-radius:999px;background:color-mix(in srgb,currentColor 10%,transparent);overflow:hidden}
+.ws-tool-progress i{display:block;height:100%;border-radius:inherit;background:var(--ws-accent);transition:width .25s ease}
+.ws-panel .ws-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;min-height:0;padding:0 12px;border:1px solid var(--ws-line);border-radius:9px;background:var(--ws-field);color:inherit;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+.ws-panel .ws-btn:hover:not(:disabled){border-color:color-mix(in srgb,var(--ws-accent) 50%,transparent);color:var(--ws-accent)}
+.ws-panel .ws-btn:disabled{opacity:.55;cursor:default}
+.ws-panel .ws-btn.primary{border-color:color-mix(in srgb,var(--ws-accent) 55%,transparent);background:color-mix(in srgb,var(--ws-accent) 18%,transparent);color:var(--ws-accent)}
+.ws-panel .ws-btn.ghost{background:transparent}
+.ws-panel .ws-btn.danger:hover:not(:disabled){border-color:#f87171;color:#f87171}
+.ws-panel .ws-btn.small{height:29px;padding:0 9px;border-radius:8px;font-size:11.5px}
+.ws-panel .ws-btn :deep(svg){width:14px;height:14px}
+.ws-panel .ws-btn.small :deep(svg){width:13px;height:13px}
+.ws-panel .ws-icon-btn{display:grid;place-items:center;flex:none;width:32px;height:32px;min-height:0;padding:0;border:1px solid var(--ws-line);border-radius:9px;background:transparent;color:var(--ws-muted);cursor:pointer;transition:border-color .15s,color .15s}
+.ws-panel .ws-icon-btn:hover{color:var(--ws-accent);border-color:color-mix(in srgb,var(--ws-accent) 42%,transparent)}
+.ws-panel .ws-x{display:grid;place-items:center;flex:none;margin-left:auto;width:24px;height:24px;min-height:0;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.ws-panel .ws-x:hover{background:color-mix(in srgb,currentColor 12%,transparent)}
+.ws-banner{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;font-size:12px;line-height:1.45}
 .ws-banner.error{background:#f8717117;border:1px solid #f8717144;color:#fca5a5}
 .ws-banner.ok{background:#4ade8017;border:1px solid #4ade8044;color:#86efac}
-.ws-login{padding:12px;border:1px solid var(--org-line,#ffffff1a);border-radius:12px;background:var(--field,#ffffff05);display:grid;gap:10px}
-.ws-login-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
-.ws-login-title b{font-size:13px}
-.ws-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid var(--org-line,#ffffff24);border-radius:999px;font-size:10.5px;color:var(--org-muted,#9aa0b4)}
+.ws-login{display:grid;gap:12px;padding:14px;border:1px solid var(--ws-line);border-radius:14px;background:var(--ws-card);min-width:0}
+.ws-login-head{display:grid;gap:4px}
+.ws-login-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ws-login-title b{font-size:13px;font-weight:600}
+.ws-login-head p{color:var(--ws-muted);font-size:11.5px;line-height:1.55}
+.ws-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid var(--ws-line);border-radius:999px;font-size:10.5px;color:var(--ws-muted)}
 .ws-pill.ok{border-color:#4ade8055;color:#4ade80}
 .ws-pill.muted{opacity:.75}
-.ws-cred-form{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-.ws-cred-form input,.ws-search-row select,.ws-search-input input,.ws-guard input{height:34px;padding:0 10px;border:1px solid var(--org-line,#ffffff24);border-radius:9px;background:var(--field,#ffffff0a);color:inherit;font-size:12px;outline:none;min-width:0}
-.ws-cred-form input{width:150px}
-.ws-cred-form input:focus,.ws-search-input input:focus,.ws-search-row select:focus,.ws-guard input:focus{border-color:var(--org-accent,#8b9cff)}
-.ws-qr-box{padding:10px;border:1px solid var(--org-line,#ffffff1f);border-radius:10px;background:#ffffff05;display:grid;gap:8px}
-.ws-qr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
-.ws-qr-head span{color:var(--org-muted,#9aa0b4)}
-.ws-qr{margin:0;padding:10px;max-width:100%;overflow:auto;border-radius:8px;background:#fff;color:#000;font-family:Consolas,'Cascadia Mono','Courier New',monospace;font-size:8px;line-height:1;letter-spacing:0;white-space:pre;justify-self:start}
-.ws-qr-wait{display:flex;align-items:center;gap:6px;margin:0;font-size:12px;color:var(--org-muted,#9aa0b4)}
+.ws-pill :deep(svg){width:11px;height:11px}
+.ws-cred-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:9px;align-items:end}
+.ws-field{display:grid;gap:4px;min-width:0}
+.ws-field span{color:var(--ws-muted);font-size:11px;font-weight:500}
+.ws-field input{width:100%;height:36px;min-width:0;padding:0 10px;border:1px solid var(--ws-line);border-radius:9px;background:var(--ws-field);color:inherit;font-size:12px;outline:none;transition:border-color .15s}
+.ws-field input:focus{border-color:var(--ws-accent)}
+.ws-cred-actions{grid-column:1/-1;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ws-qr-box{display:grid;gap:9px;justify-items:start;padding:12px;border:1px solid var(--ws-line);border-radius:12px;background:color-mix(in srgb,currentColor 3%,transparent);min-width:0}
+.ws-qr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;font-size:12px}
+.ws-qr-head b{font-size:12.5px;font-weight:600}
+.ws-qr-head span{color:var(--ws-muted);font-size:11.5px}
+.ws-qr-head .ws-btn{margin-left:auto}
+.ws-qr{margin:0;padding:10px;max-width:100%;overflow:auto;overflow-wrap:normal;border-radius:8px;background:#fff;color:#000;font-family:Consolas,'Cascadia Mono','Courier New',monospace;font-size:8px;line-height:1;letter-spacing:0;white-space:pre;justify-self:start}
+.ws-qr-wait{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ws-muted)}
+.ws-active-strip{display:grid;gap:9px;padding:11px 12px;border:1px solid color-mix(in srgb,var(--ws-accent) 34%,transparent);border-radius:13px;background:color-mix(in srgb,var(--ws-accent) 7%,transparent);min-width:0}
+.ws-active-strip-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;color:var(--ws-accent);font-size:12px}
+.ws-active-strip-head b{font-weight:600}
+.ws-active-strip-head span{color:var(--ws-muted);font-size:11px}
+.ws-active-list{display:grid;gap:7px}
+.ws-active-item{display:grid;grid-template-columns:minmax(0,1fr) minmax(80px,160px) auto;align-items:center;gap:9px;font-size:11.5px;color:inherit;min-width:0}
+.ws-active-item>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-active-item small{color:var(--ws-muted);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .ws-search{display:grid;gap:10px;min-width:0}
-.ws-search-row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-.ws-search-input{flex:1 1 190px;display:flex;align-items:center;gap:6px;min-width:150px;height:34px;padding:0 10px;border:1px solid var(--org-line,#ffffff24);border-radius:9px;background:var(--field,#ffffff0a)}
-.ws-search-input svg{flex:none;color:var(--org-muted,#9aa0b4)}
-.ws-search-input input{flex:1;width:100%;height:100%;padding:0;border:0;background:transparent}
-.ws-result-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--org-muted,#9aa0b4)}
+.ws-search-form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:8px;margin:0}
+.ws-search-input{display:flex;align-items:center;gap:8px;min-width:0;height:40px;padding:0 12px;border:1px solid var(--ws-line);border-radius:11px;background:var(--ws-field);transition:border-color .15s,box-shadow .15s}
+.ws-search-input:focus-within{border-color:var(--ws-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ws-accent) 12%,transparent)}
+.ws-search-input svg{color:var(--ws-muted)}
+.ws-search-input input{flex:1;width:100%;height:100%;min-width:0;padding:0;border:0;background:transparent;color:inherit;font-size:12.5px;outline:none}
+.ws-panel .ws-search-submit{height:40px;padding:0 16px;border-radius:11px;font-size:12.5px}
+.ws-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ws-select{position:relative;display:inline-flex;align-items:center;min-width:0}
+.ws-select select{appearance:none;height:34px;min-width:116px;padding:0 30px 0 11px;border:1px solid var(--ws-line);border-radius:9px;background:var(--ws-field);color:inherit;font-size:11.5px;outline:none;cursor:pointer;transition:border-color .15s}
+.ws-select select:hover{border-color:color-mix(in srgb,var(--ws-accent) 38%,transparent)}
+.ws-select select:focus-visible{border-color:var(--ws-accent)}
+.ws-select :deep(svg){position:absolute;right:9px;top:50%;transform:translateY(-50%);width:13px;height:13px;color:var(--ws-muted);pointer-events:none}
+.ws-result-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:18px;font-size:11.5px;color:var(--ws-muted)}
 .ws-degraded{display:inline-flex;align-items:center;gap:4px;color:#fbbf24}
-.ws-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:10px}
-.ws-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--org-line,#ffffff1a);border-radius:12px;background:var(--field,#ffffff05);overflow:hidden}
-.ws-cover{position:relative;aspect-ratio:16/10;background:#0c0d17;overflow:hidden}
-.ws-cover img{width:100%;height:100%;object-fit:cover;display:block}
-.ws-kind,.ws-owned{position:absolute;top:7px;padding:1px 7px;border-radius:999px;background:#0c0d17d9;color:#fff;font-size:10px;line-height:1.6}
-.ws-kind{left:7px}
-.ws-owned{right:7px;color:#86efac}
-.ws-card-body{padding:9px;display:grid;gap:6px;min-width:0}
-.ws-card-title{font-size:12.5px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.ws-card-meta{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--org-muted,#9aa0b4)}
-.ws-tags{display:flex;gap:4px;flex-wrap:wrap}
-.ws-tags span{padding:1px 6px;border-radius:6px;background:#ffffff0d;font-size:10px;color:var(--org-muted,#9aa0b4)}
-.ws-card-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
-.ws-detail{padding-top:7px;border-top:1px solid var(--org-line,#ffffff14);font-size:11.5px;line-height:1.5;color:var(--org-muted,#9aa0b4);display:grid;gap:6px}
-.ws-detail p{margin:0;max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.ws-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(198px,1fr));gap:12px}
+.ws-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--ws-line);border-radius:14px;background:var(--ws-card);overflow:hidden;transition:border-color .15s,transform .15s,box-shadow .15s}
+.ws-card:hover{border-color:color-mix(in srgb,var(--ws-accent) 32%,var(--ws-line));transform:translateY(-1px);box-shadow:0 14px 30px -24px #000}
+.ws-cover{position:relative;display:grid;place-items:center;aspect-ratio:16/10;background:linear-gradient(135deg,#171a2b,#0c0d17);overflow:hidden}
+.ws-cover img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .3s ease}
+.ws-card:hover .ws-cover img{transform:scale(1.04)}
+.ws-cover>svg{color:#ffffff30}
+.ws-kind,.ws-owned{position:absolute;top:8px;display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:999px;background:#0c0d17cc;font-size:10px;line-height:1.6;backdrop-filter:blur(4px)}
+.ws-kind{left:8px;color:#fff}
+.ws-owned{right:8px;color:#86efac}
+.ws-owned :deep(svg){width:11px;height:11px}
+.ws-card-body{display:grid;align-content:start;gap:6px;flex:1;min-width:0;padding:10px}
+.ws-card-title{min-height:2.8em;font-size:12.5px;font-weight:600;line-height:1.4;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.ws-card-meta{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--ws-muted)}
+.ws-tags{display:flex;gap:4px;flex-wrap:wrap;min-height:18px}
+.ws-tags span{padding:1px 6px;border-radius:6px;background:color-mix(in srgb,currentColor 6%,transparent);font-size:10px;color:var(--ws-muted)}
+.ws-card-actions{display:flex;gap:6px;margin-top:2px}
+.ws-card-actions .ws-btn.primary{flex:1;min-width:0}
+.ws-detail{display:grid;gap:5px;padding:8px 9px;border:1px solid var(--ws-line);border-radius:9px;background:color-mix(in srgb,currentColor 3%,transparent);font-size:11.5px;line-height:1.55;color:var(--ws-muted)}
+.ws-detail p{max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-word}
 .ws-detail p .ws-spin{display:inline-block;vertical-align:-2px;margin-right:4px}
-.ws-detail small{font-size:10.5px;opacity:.8}
-.ws-more{display:flex;justify-content:center}
-.ws-downloads{padding-top:14px;border-top:1px solid var(--org-line,#ffffff1a);display:grid;gap:9px}
-.ws-subhead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
-.ws-subhead>div{display:grid;gap:3px}
-.ws-subhead b{font-size:13px}
-.ws-empty{margin:0;padding:14px;border:1px dashed var(--org-line,#ffffff24);border-radius:10px;text-align:center;font-size:12px;color:var(--org-muted,#9aa0b4)}
-.ws-task-list{display:grid;gap:8px}
-.ws-task{padding:10px;border:1px solid var(--org-line,#ffffff1a);border-radius:10px;background:var(--field,#ffffff05);display:grid;gap:7px}
+.ws-detail small{font-size:10.5px;opacity:.8;word-break:break-all}
+.ws-more{display:flex;justify-content:center;padding-top:2px}
+.ws-skeletons{display:grid;grid-template-columns:repeat(auto-fill,minmax(198px,1fr));gap:12px}
+.ws-skeleton{border:1px solid var(--ws-line);border-radius:14px;background:var(--ws-card);overflow:hidden}
+.ws-skeleton i,.ws-skeleton b,.ws-skeleton span{display:block;background:color-mix(in srgb,currentColor 8%,transparent);animation:ws-pulse 1.4s ease-in-out infinite}
+.ws-skeleton i{aspect-ratio:16/10}
+.ws-skeleton>div{display:grid;gap:8px;padding:11px}
+.ws-skeleton b{width:82%;height:14px;border-radius:6px}
+.ws-skeleton span{width:55%;height:10px;border-radius:5px}
+.ws-empty-state{display:grid;justify-items:center;gap:7px;padding:40px 18px;border:1px dashed var(--ws-line);border-radius:16px;background:var(--ws-card);text-align:center;color:var(--ws-muted)}
+.ws-empty-icon{display:grid;place-items:center;width:44px;height:44px;margin-bottom:2px;border-radius:13px;background:var(--ws-tint);color:var(--ws-accent)}
+.ws-empty-state b{color:inherit;font-size:14px}
+.ws-empty-state p{max-width:360px;font-size:12px;line-height:1.55}
+.ws-downloads{display:grid;gap:10px;min-width:0;padding:16px 0 0;border:0;border-top:1px solid var(--ws-line);border-radius:0;background:none;box-shadow:none;backdrop-filter:none}
+.ws-downloads-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;height:auto;padding:0;border-bottom:0;background:none;flex-wrap:wrap}
+.ws-downloads-title{display:flex;align-items:center;gap:10px;min-width:0}
+.ws-section-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--ws-tint);color:var(--ws-accent)}
+.ws-downloads-title>div{display:grid;gap:2px;min-width:0}
+.ws-downloads-title h3{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0;font-size:13.5px;font-weight:600}
+.ws-downloads-title p{color:var(--ws-muted);font-size:11.5px;line-height:1.5}
+.ws-badge{display:inline-grid;place-items:center;min-width:20px;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,currentColor 8%,transparent);color:var(--ws-muted);font-size:10.5px;font-weight:600}
+.ws-badge.active{background:var(--ws-tint);color:var(--ws-accent)}
+.ws-empty{margin:0;padding:16px;border:1px dashed var(--ws-line);border-radius:12px;text-align:center;font-size:12px;color:var(--ws-muted)}
+.ws-task-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
+.ws-task{display:grid;gap:8px;padding:11px 12px;border:1px solid var(--ws-line);border-radius:12px;background:var(--ws-card);min-width:0}
 .ws-task.done{border-color:#4ade8044}
 .ws-task.failed{border-color:#f8717144}
-.ws-task-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.ws-task-top b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ws-task-status{flex:none;font-size:11px;color:var(--org-muted,#9aa0b4)}
-.ws-task.done .ws-task-status{color:#4ade80}
-.ws-task.failed .ws-task-status{color:#f87171}
-.ws-progress{height:5px;border-radius:999px;background:#ffffff12;overflow:hidden}
-.ws-progress i{display:block;height:100%;border-radius:inherit;background:var(--org-accent,#8b9cff);transition:width .25s ease}
+.ws-task-top{display:flex;align-items:center;gap:8px;min-width:0}
+.ws-task-top b{flex:1;min-width:0;font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-task-status{flex:none;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,currentColor 7%,transparent);font-size:10.5px;color:var(--ws-muted)}
+.ws-task.done .ws-task-status{background:#4ade801a;color:#4ade80}
+.ws-task.failed .ws-task-status{background:#f871711a;color:#f87171}
+.ws-task-percent{flex:none;font-size:11px;color:var(--ws-accent);font-variant-numeric:tabular-nums}
+.ws-progress{height:5px;border-radius:999px;background:color-mix(in srgb,currentColor 10%,transparent);overflow:hidden}
+.ws-progress i{display:block;height:100%;border-radius:inherit;background:var(--ws-accent);transition:width .25s ease}
 .ws-task.done .ws-progress i{background:#4ade80}
-.ws-task-msg{margin:0;font-size:11.5px;color:var(--org-muted,#9aa0b4);word-break:break-word}
+.ws-task-msg{font-size:11.5px;line-height:1.5;color:var(--ws-muted);word-break:break-word}
 .ws-task.failed .ws-task-msg{color:#fca5a5}
-.ws-guard{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:11.5px;color:#fbbf24}
-.ws-guard input{flex:1 1 160px}
+.ws-guard{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0;padding:8px;border:1px solid #fbbf2433;border-radius:9px;background:#fbbf2412;font-size:11.5px;color:#fbbf24}
+.ws-guard input{flex:1 1 150px;min-width:0;height:32px;padding:0 9px;border:1px solid var(--ws-line);border-radius:8px;background:var(--ws-field);color:inherit;font-size:12px;outline:none}
+.ws-guard input:focus{border-color:var(--ws-accent)}
 .ws-task-actions{display:flex;gap:6px;flex-wrap:wrap}
 .ws-spin{animation:ws-spin 1s linear infinite}
 @keyframes ws-spin{to{transform:rotate(360deg)}}
-@media(max-width:560px){.ws-grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.ws-cred-form input{width:100%;flex:1 1 140px}}
+@keyframes ws-pulse{0%,100%{opacity:.55}50%{opacity:1}}
+@media(max-width:760px){
+  .ws-status-grid{grid-template-columns:1fr}
+  .ws-grid,.ws-skeletons{grid-template-columns:repeat(auto-fill,minmax(170px,1fr))}
+  .ws-task-list{grid-template-columns:1fr}
+}
+@media(max-width:560px){
+  .ws-cred-form{grid-template-columns:1fr}
+  .ws-search-form{grid-template-columns:1fr}
+  .ws-panel .ws-search-submit{width:100%}
+  .ws-grid,.ws-skeletons{grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
+  .ws-active-item{grid-template-columns:minmax(0,1fr) auto}
+  .ws-active-item .ws-progress{grid-column:1/-1}
+  .ws-select{flex:1 1 130px}
+  .ws-select select{width:100%}
+}
 </style>

@@ -5083,7 +5083,7 @@ dependencies = [
 
 [[package]]
 name = "xstar"
-version = "0.37.12"
+version = "0.37.14"
 dependencies = [
  "base64 0.23.1",
  "dunce",
