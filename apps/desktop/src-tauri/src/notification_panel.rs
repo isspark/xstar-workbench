@@ -45,7 +45,7 @@ fn ensure_window(app: &AppHandle) -> R<()> {
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("notification-panel.html".into()))
-        .additional_browser_args(crate::BROWSER_ARGS)
+        .additional_browser_args(crate::browser_args())
         .title("XStar · 通知 Dock 面板")
         .decorations(false)
         .shadow(false)
@@ -180,13 +180,38 @@ pub fn notification_panel_layout(
     let height = height.clamp(80.0, 900.0);
     let physical_w = (width * scale).round().max(1.0) as i32;
     let physical_h = (height * scale).round().max(1.0) as i32;
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let (x, y) = if let Some(monitor) = monitor {
-        let (area_x, area_y, area_w, area_h) = crate::native_taskbar::monitor_area(&monitor);
+    let anchor_monitor = crate::displays::monitor_for_point(
+        &app,
+        anchor.x.saturating_add(anchor.width / 2),
+        anchor.y.saturating_add(anchor.height / 2),
+    )
+    .or_else(|| crate::displays::notification_monitor(&app));
+    // Check the target monitor, not just where this reusable window happened
+    // to be: moving a panel from a secondary monitor onto a full-screen
+    // primary monitor must not cover the full-screen app.
+    let target_fullscreen = anchor_monitor
+        .as_ref()
+        .is_some_and(crate::bar::foreground_fullscreen_on)
+        || (anchor_monitor.is_none() && crate::bar::foreground_fullscreen_for(&window));
+    if target_fullscreen {
+        #[cfg(windows)]
+        unsafe {
+            if let Ok(hwnd) = window.hwnd() {
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd.0 as _,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window.hide();
+        }
+        return Ok(false);
+    }
+    let (x, y) = if let Some(monitor) = anchor_monitor.as_ref() {
+        let (area_x, area_y, area_w, area_h) =
+            (monitor.work_x, monitor.work_y, monitor.work_w, monitor.work_h);
         let gap = (10.0 * scale).round() as i32;
         let space_above = anchor.y - area_y;
         let space_below = area_y + area_h - (anchor.y + anchor.height);
@@ -235,17 +260,26 @@ pub fn notification_panel_layout(
             GWL_EXSTYLE,
             GetWindowLongPtrW(hwnd_raw as _, GWL_EXSTYLE) | WS_EX_NOACTIVATE as isize,
         );
-        let ok = SetWindowPos(
-            hwnd_handle.0 as _,
-            HWND_TOPMOST,
-            x,
-            y,
-            physical_w,
-            physical_h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        if ok == 0 {
-            return Err("无法定位通知面板".into());
+        // Re-apply once: a cross-monitor move triggers Tao's DPI rescale, and
+        // the second call makes the target physical rectangle exact.
+        for _ in 0..2 {
+            let ok = SetWindowPos(
+                hwnd_handle.0 as _,
+                HWND_TOPMOST,
+                x,
+                y,
+                physical_w,
+                physical_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            if ok == 0 {
+                return Err("无法定位通知面板".into());
+            }
+        }
+        // Full-screen may have started while the panel was moving.
+        if crate::bar::foreground_fullscreen_for(&window) {
+            ShowWindow(hwnd_handle.0 as _, SW_HIDE);
+            return Ok(false);
         }
         // `hide` may have raced with this layout pass; never leave a collapsed
         // panel visible.

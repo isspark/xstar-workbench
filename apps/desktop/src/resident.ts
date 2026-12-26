@@ -3,7 +3,7 @@ import {listen} from '@tauri-apps/api/event'
 import {onUnmounted, ref} from 'vue'
 
 type Rect = [number,number,number,number,number]
-const selectors = '#clock time, #date, #desk section, #desk footer, #desk .fallback, #desk .todo-desk-add, #desk .todo-modals-root .modal-backdrop, output:not(:empty), .desktop-card-menu'
+const selectors = '#clock time, #date, #desk main section, #desk .todo-widget, #desk footer, #desk .fallback, #desk .desk-empty-hint, #desk .todo-modals-root .modal-backdrop, output:not(:empty), .desktop-card-menu'
 
 function widgetRects():Rect[] {
   const scale = window.devicePixelRatio
@@ -30,8 +30,23 @@ export function useResident(openSettings:()=>void, report:(e:unknown)=>void) {
 
   async function sync() {
     frame = 0
-    const interactive = !!document.querySelector('dialog[open],body.editing')
-    const rects = mode.value !== 'widgets' || interactive || document.body.classList.contains('adjusting') ? null : widgetRects()
+    const cardsLayer = document.body.classList.contains('layer-cards')
+    const interactive = !!document.querySelector('dialog[open],body.editing,.todo-modals-root .modal-backdrop')
+    const adjusting = ['adjusting','card-dragging','card-resizing'].some(name => document.body.classList.contains(name))
+    const menuOpen = !!document.querySelector('.desktop-card-menu')
+    let rects: Rect[] | null
+    if (cardsLayer) {
+      // The card layer is transparent and only receives input inside cards,
+      // menus and widgets; everything else falls through to the background.
+      // While a context menu is open the whole monitor receives clicks so a
+      // click on the empty desktop dismisses it.
+      rects = interactive || adjusting || menuOpen ? null : widgetRects()
+    } else if (mode.value === 'widgets') {
+      // In widgets mode the background layer is invisible and click-through.
+      rects = []
+    } else {
+      rects = null
+    }
     const key = JSON.stringify([rects,interactive])
     if (key === previous) return
     previous = key
@@ -42,8 +57,12 @@ export function useResident(openSettings:()=>void, report:(e:unknown)=>void) {
       previous = ''
       // A failed region must never leave a transparent screen intercepting clicks.
       if (rects) {
-        applyMode('wallpaper')
-        await sync()
+        if (cardsLayer) {
+          try { await invoke('desktop_surface',{rects:[], interactive:false, initial}) } catch {}
+        } else {
+          applyMode('wallpaper')
+          await sync()
+        }
       }
       report(e)
     }

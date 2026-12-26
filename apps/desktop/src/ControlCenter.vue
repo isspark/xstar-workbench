@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import {computed,onMounted,ref,watch} from 'vue'
+import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
+import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {Activity,Bell,Blocks,Check,ChevronRight,Clock3,Eye,EyeOff,FolderOpen,FolderPlus,Hexagon,Image as ImageIcon,ImagePlus,Images,Keyboard,Layers,LayoutDashboard,ListTodo,Monitor,Music2,Palette,PanelBottom,PanelsTopLeft,Power,RefreshCw,Search,Settings,SlidersHorizontal,Sparkles,SquareTerminal,Store,Timer,Trash2} from 'lucide-vue-next'
 import type {DesktopMode} from './resident'
 import {MONITOR_CARD_DATA_ITEMS,MONITOR_CARD_TEMP_ITEMS,type MonitorCardConfig,type MonitorCardItemKey} from './monitor'
@@ -21,7 +22,28 @@ const emit=defineEmits<{
   plugin:[plugin:Plugin,remove?:boolean];mode:[mode:DesktopMode];bar:[];keys:[];auto:[];quiet:[];hide:[];dockTop:[];winDAppDesktop:[];hideNativeTaskbar:[]
    system:[action:string];studio:[tab:number];page:[page:'settings'|'plugins'|'group'|'metrics',index?:string];interval:[seconds:number];monitorCardItem:[key:MonitorCardItemKey,enabled:boolean];exitSafe:[]
 }>()
-const categories={desktop:['桌面与外观',Monitor],wallpapers:['壁纸管理',ImageIcon],dock:['Dock 与任务栏',PanelBottom],monitor:['资源监控',Activity],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
+const categories={desktop:['桌面与外观',Monitor],wallpapers:['壁纸管理',ImageIcon],dock:['Dock 与任务栏',PanelBottom],display:['多屏显示',Monitor],monitor:['资源监控',Activity],keys:['快捷键',Keyboard],system:['启动与托盘',Power]} as const
+type DisplayConfig={desktop:'primary'|'all';dock:'primary'|'per_monitor';notifications:'primary'|'source';cards:'shared'|'per_monitor'}
+type DisplayMonitor={key:string;name:string;primary:boolean;width:number;height:number;scale:number}
+const displayConfig=ref<DisplayConfig>({desktop:'primary',dock:'primary',notifications:'primary',cards:'shared'})
+const displayMonitors=ref<DisplayMonitor[]>([])
+const displayBusy=ref(false),displayError=ref('')
+async function refreshDisplays(){
+  try{
+    const payload=await invoke<{monitors:DisplayMonitor[];config:DisplayConfig}>('display_list')
+    displayMonitors.value=payload.monitors
+    displayConfig.value=payload.config
+    displayError.value=''
+  }catch(e){displayError.value=String(e)}
+}
+async function applyDisplay(next:DisplayConfig){
+  if(displayBusy.value)return
+  displayBusy.value=true;displayError.value=''
+  try{displayConfig.value=await invoke<DisplayConfig>('set_display_config',{config:next})}
+  catch(e){displayError.value=String(e);await refreshDisplays()}
+  finally{displayBusy.value=false}
+}
+let stopDisplayConfig:UnlistenFn|undefined
 const initialTab=props.safe?'system':(props.initialTab&&props.initialTab in categories?props.initialTab as keyof typeof categories:'desktop')
 const tab=ref<keyof typeof categories>(initialTab)
 const modes={desktop:['完整桌面','显示壁纸、组件和 Windows 桌面文件。'],wallpaper:['壁纸和组件','只显示壁纸和组件，保留分组中的文件。'],widgets:['透明组件','使用 Windows 桌面，空白区域可点击穿透。']}
@@ -143,8 +165,12 @@ async function removeWallpaperFolder(folder:WallpaperFolder){
   }catch(e){wallpaperError.value=String(e)}
   finally{wallpaperBusy.value=''}
 }
-watch(tab,value=>{if(value==='wallpapers')void loadWallpapers()})
-onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
+watch(tab,value=>{if(value==='wallpapers')void loadWallpapers();if(value==='display')void refreshDisplays()})
+onMounted(()=>{
+  if(tab.value==='wallpapers')void loadWallpapers()
+  void listen('display-config',()=>void refreshDisplays()).then(stop=>stopDisplayConfig=stop)
+})
+onUnmounted(()=>stopDisplayConfig?.())
 </script>
 
 <template>
@@ -202,7 +228,7 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
           <header class="wall-header">
             <div class="wall-header-copy">
               <b>壁纸库</b>
-              <span>统一管理本地图片、文件夹与 Wallpaper Engine 壁纸。Wallpaper Engine 会自动扫描本机已安装和已订阅的壁纸，应用请前往「外观 → 壁纸」。</span>
+              <span>统一管理本地图片、文件夹与 Wallpaper Engine 壁纸。Wallpaper Engine 会自动扫描本机已安装和已订阅的壁纸，应用请前往「外观 → 壁纸」，并可按屏幕分别设置独立壁纸。</span>
             </div>
             <div v-if="wallTab==='library'" class="wall-manager-actions">
               <button class="wall-add primary" :disabled="!!wallpaperBusy" @click="wallpaperAction('files')"><ImagePlus/>{{wallpaperBusy==='files'?'选择中…':'添加壁纸'}}</button>
@@ -349,6 +375,40 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
           <button @click="emit('system','notifications')"><Bell/>通知中心<ChevronRight/></button>
         </div>
       </template>
+      <template v-else-if="tab==='display'">
+        <div v-if="displayMonitors.length" class="pref-box display-monitors">
+          <div v-for="monitor in displayMonitors" :key="monitor.key">
+            <Monitor/><span>{{monitor.name||monitor.key}}<small v-if="monitor.primary">主屏</small></span>
+            <small>{{monitor.width}} × {{monitor.height}} · {{Math.round(monitor.scale*100)}}%</small>
+          </div>
+        </div>
+        <div class="pref-label">桌面层</div>
+        <div class="display-options" role="group" aria-label="桌面显示范围">
+          <button :aria-pressed="displayConfig.desktop==='primary'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,desktop:'primary'})">仅主屏</button>
+          <button :aria-pressed="displayConfig.desktop==='all'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,desktop:'all'})">每块屏独立桌面</button>
+        </div>
+        <p>{{displayConfig.desktop==='all'?'每个桌面拆分为「仅桌面（背景）」和「卡片」两个独立窗口层；每块屏都有独立的桌面图标位置与显示状态，可在「外观 → 壁纸」中为每块屏单独设置壁纸。':'副屏保持 Windows 原生桌面，仅主屏显示 XStar 桌面；主屏同样拆分为背景层和卡片层。'}}</p>
+        <div class="pref-label">桌面卡片</div>
+        <div class="display-options" role="group" aria-label="桌面卡片共享范围">
+          <button :aria-pressed="displayConfig.cards!=='per_monitor'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,cards:'shared'})">所有桌面共享</button>
+          <button :aria-pressed="displayConfig.cards==='per_monitor'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,cards:'per_monitor'})">每块屏独立卡片</button>
+        </div>
+        <p>{{displayConfig.cards==='per_monitor'?'每块屏拥有自己的卡片：卡片只显示在所属桌面，拖动到另一块屏或用卡片右键菜单可移动卡片，默认归属主屏。':'所有桌面显示同一组卡片内容，各屏的卡片位置分别保存。'}}</p>
+        <div class="pref-label">Dock 与任务栏</div>
+        <div class="display-options" role="group" aria-label="Dock 显示范围">
+          <button :aria-pressed="displayConfig.dock==='primary'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,dock:'primary'})">仅主屏</button>
+          <button :aria-pressed="displayConfig.dock==='per_monitor'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,dock:'per_monitor'})">每块屏一个</button>
+        </div>
+        <p>{{displayConfig.dock==='per_monitor'?'每块屏都有独立 Dock/任务栏，各自的屏幕边缘位置分别保存；隐藏原生任务栏时会在每块屏隐藏。':'只在主屏显示 Dock/任务栏，副屏保留 Windows 原生任务栏。'}}</p>
+        <div class="pref-label">通知、开始菜单与弹层</div>
+        <div class="display-options" role="group" aria-label="通知与弹层显示范围">
+          <button :aria-pressed="displayConfig.notifications==='primary'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,notifications:'primary'})">仅主屏</button>
+          <button :aria-pressed="displayConfig.notifications==='source'" :disabled="displayBusy" @click="applyDisplay({...displayConfig,notifications:'source'})">跟随鼠标所在屏幕</button>
+        </div>
+        <p>{{displayConfig.notifications==='source'?'通知、通知面板和托盘 Dock 出现在鼠标所在的屏幕；手动拖动托盘 Dock 后会固定在其所在屏幕，切换到仅主屏再切回可恢复跟随鼠标。开始菜单和设置页始终在触发它的屏幕打开。':'通知、通知面板和托盘 Dock 固定显示在主屏；开始菜单和设置页仍在触发它的屏幕打开。'}}</p>
+        <p v-if="displayError" class="shell-error" role="alert">{{displayError}}</p>
+        <p>修改立即生效，无需重启。拔掉显示器后，该屏的布局会保留，重新接入时恢复。</p>
+      </template>
       <template v-else-if="tab==='monitor'">
         <div class="pref-label">刷新间隔</div>
         <div class="pref-box monitor-intervals" role="group" aria-label="系统资源刷新间隔">
@@ -428,6 +488,12 @@ onMounted(()=>{if(tab.value==='wallpapers')void loadWallpapers()})
 .pref-box svg:first-child{color:var(--org-accent)}.pref-box kbd{font-size:12px}
 .monitor-intervals button svg{margin-left:0!important;width:16px;height:16px;color:var(--org-accent)}
 .mode-picker{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.display-options{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.display-options button{border:1px solid var(--org-line);background:var(--surface);justify-content:center;min-height:46px}
+.display-options button[aria-pressed=true]{border-color:var(--org-accent);background:var(--org-tint);color:var(--org-accent);font-weight:600}
+.display-monitors div{display:flex;align-items:center;gap:10px}
+.display-monitors div small{margin-left:auto;color:var(--org-muted)}
+.display-monitors span small{margin-left:6px;padding:1px 6px;border-radius:999px;border:1px solid var(--org-line);color:var(--org-accent)}
 .mode-picker button{flex-direction:column;padding:5px 5px 10px;border:1px solid var(--org-line);font-size:13px;border-radius:14px;background:var(--surface)}
 .mode-picker button[aria-pressed=true]{border-color:var(--org-accent)}
 .mode-preview{position:relative;width:100%;height:clamp(66px,12vw,118px);border-radius:10px;overflow:hidden;background:radial-gradient(ellipse at 42% 75%,#ffc19d,transparent 45%),linear-gradient(#343976,#9a76b8 44%,#f09ca7 70%,#665589 71%,#312e69)}

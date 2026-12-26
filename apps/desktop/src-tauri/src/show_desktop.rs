@@ -211,22 +211,39 @@ unsafe fn is_explorer_folder_window(hwnd: HWND) -> bool {
     )
 }
 
+unsafe fn desktop_hwnds(app: &AppHandle) -> Vec<HWND> {
+    // Only surfaces that are part of the current display policy. Hidden stale
+    // windows from a previous "all monitors" policy must never make Show
+    // Desktop think the desktop is minimised, nor be resurrected by it.
+    // Labels are ordered background then cards per monitor so placing each
+    // window above the shell preserves the card-over-background layering.
+    crate::displays::desired_desktop_labels(app)
+        .into_iter()
+        .filter_map(|label| {
+            app.get_webview_window(&label)
+                .and_then(|window| window.hwnd().ok().map(|handle| handle.0 as HWND))
+        })
+        .collect()
+}
+
 #[cfg(windows)]
 unsafe fn desktop_above_main(app: &AppHandle, root: HWND) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
-    let Some(main) = window_hwnd(app, "main") else {
+    let windows = desktop_hwnds(app);
+    if windows.is_empty() {
         return false;
-    };
-    if IsWindowVisible(main) == 0 || IsIconic(main) != 0 {
-        return true;
     }
     let host = if is_desktop_root(root, shell_pid()) {
         root
     } else {
         windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow()
     };
-    !host.is_null() && is_above(host, main)
+    windows.into_iter().any(|main| {
+        IsWindowVisible(main) == 0
+            || IsIconic(main) != 0
+            || (!host.is_null() && is_above(host, main))
+    })
 }
 
 #[cfg(windows)]
@@ -244,7 +261,7 @@ unsafe fn enforce_active(app: &AppHandle) {
     let (xstar, topmost) = preferred_layout(app);
     if xstar {
         let shell = GetShellWindow();
-        let needs = window_hwnd(app, "main").is_some_and(|main| {
+        let needs = desktop_hwnds(app).into_iter().any(|main| {
             IsWindowVisible(main) == 0
                 || IsIconic(main) != 0
                 || (!shell.is_null() && is_above(shell, main))
@@ -255,8 +272,15 @@ unsafe fn enforce_active(app: &AppHandle) {
     }
     if dock_enabled(app) {
         let shell = GetShellWindow();
-        let main = window_hwnd(app, "main");
-        let needs = window_hwnd(app, "desktop-dock").is_some_and(|dock| {
+        let main = desktop_hwnds(app)
+            .into_iter()
+            .filter(|main| IsWindowVisible(*main) != 0)
+            .last();
+        let desired = crate::bar::desired_desktop_dock_labels(app);
+        let needs = crate::bar::desktop_dock_windows(app).into_iter().any(|(label, window)| {
+            if !desired.contains(&label) { return false; }
+            let Ok(handle) = window.hwnd() else { return false };
+            let dock = handle.0 as HWND;
             IsWindowVisible(dock) == 0
                 || IsIconic(dock) != 0
                 || (!topmost
@@ -318,13 +342,14 @@ unsafe fn leave(app: &AppHandle) {
                     return;
                 }
                 unsafe {
-                    let Some(main) = window_hwnd(&app_handle, "main") else {
+                    let mains = desktop_hwnds(&app_handle);
+                    if mains.is_empty() {
                         return;
-                    };
+                    }
                     let shell = windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow();
-                    // Do not clear always-on-bottom when the desktop layer is
+                    // Do not clear always-on-bottom when every desktop layer is
                     // already restored above Explorer's shell window.
-                    if !shell.is_null() && is_above(main, shell) {
+                    if !shell.is_null() && mains.iter().all(|main| is_above(*main, shell)) {
                         continue;
                     }
                     release_main_bottom(&app_handle);
@@ -383,14 +408,23 @@ fn tray_dock_enabled(app: &AppHandle) -> bool {
 /// insert it directly above the shell window in the z-order instead.
 #[cfg(windows)]
 unsafe fn place_main_above_shell(app: &AppHandle) {
+    // Each placement inserts the window directly above Explorer's shell window
+    // and below previously placed desktop windows. Iterate in reverse desired
+    // order (cards before background) so each background layer ends up below
+    // its card layer while still above the shell.
+    for main in desktop_hwnds(app).into_iter().rev() {
+        place_hwnd_above_shell(app, main);
+    }
+}
+
+#[cfg(windows)]
+unsafe fn place_hwnd_above_shell(app: &AppHandle, main: HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetShellWindow, GetWindow, SetWindowPos, GW_HWNDPREV, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_SHOWWINDOW,
     };
 
-    let Some(main) = window_hwnd(app, "main") else {
-        return;
-    };
+    let _ = app;
     let shell = GetShellWindow();
     let insert_after = if shell.is_null() {
         HWND_TOP
@@ -454,9 +488,10 @@ unsafe fn place_above(window: HWND, below: HWND) {
 /// the desktop layer above the shell window.
 #[cfg(windows)]
 fn release_main_bottom(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    for window in crate::displays::desired_desktop_windows(app) {
         let _ = window.set_always_on_bottom(false);
         let _ = window.set_always_on_top(false);
+        crate::desktop::schedule_surface_repair(&window);
     }
 }
 
@@ -466,11 +501,11 @@ unsafe fn ensure_main_above(app: &AppHandle) {
         IsIconic, IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE,
     };
 
-    let Some(main) = window_hwnd(app, "main") else {
-        return;
-    };
-    if IsWindowVisible(main) == 0 || IsIconic(main) != 0 {
-        ShowWindow(main, SW_SHOWNOACTIVATE);
+    for main in desktop_hwnds(app) {
+        if IsWindowVisible(main) == 0 || IsIconic(main) != 0 {
+            ShowWindow(main, SW_SHOWNOACTIVATE);
+        }
+        place_hwnd_above_shell(app, main);
     }
     release_main_bottom(app);
     place_main_above_shell(app);
@@ -480,7 +515,7 @@ unsafe fn ensure_main_above(app: &AppHandle) {
 unsafe fn hide_main(app: &AppHandle) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
 
-    if let Some(main) = window_hwnd(app, "main") {
+    for main in desktop_hwnds(app) {
         ShowWindow(main, SW_HIDE);
     }
 }
@@ -491,21 +526,24 @@ unsafe fn ensure_dock_above(app: &AppHandle, topmost: bool) {
         IsIconic, IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE,
     };
 
-    let Some(dock) = window_hwnd(app, "desktop-dock") else {
-        return;
-    };
-    let was_visible = IsWindowVisible(dock) != 0;
-    if !was_visible || IsIconic(dock) != 0 {
-        ShowWindow(dock, SW_SHOWNOACTIVATE);
-    }
-    crate::bar::set_dock_visible(true);
-    if topmost {
-        crate::bar::apply_hwnd_topmost(dock as isize, true);
-    } else {
-        place_dock_on_desktop(app, dock);
-    }
-    if !was_visible {
-        let _ = app.emit("desktop-dock-enabled", true);
+    let desired = crate::bar::desired_desktop_dock_labels(app);
+    for (label, window) in crate::bar::desktop_dock_windows(app) {
+        if !desired.contains(&label) { continue; }
+        let Ok(handle) = window.hwnd() else { continue };
+        let dock = handle.0 as HWND;
+        let was_visible = IsWindowVisible(dock) != 0;
+        if !was_visible || IsIconic(dock) != 0 {
+            ShowWindow(dock, SW_SHOWNOACTIVATE);
+        }
+        crate::bar::set_dock_visible(true);
+        if topmost {
+            crate::bar::apply_hwnd_topmost(dock as isize, true);
+        } else {
+            place_dock_on_desktop(app, dock);
+        }
+        if !was_visible {
+            let _ = app.emit("desktop-dock-enabled", true);
+        }
     }
 }
 
@@ -515,17 +553,20 @@ unsafe fn restore_dock_zorder(app: &AppHandle, topmost: bool) {
         IsIconic, IsWindowVisible, ShowWindow, SW_SHOWNOACTIVATE,
     };
 
-    let Some(dock) = window_hwnd(app, "desktop-dock") else {
-        return;
-    };
-    if IsWindowVisible(dock) == 0 || IsIconic(dock) != 0 {
-        ShowWindow(dock, SW_SHOWNOACTIVATE);
-    }
-    crate::bar::set_dock_visible(true);
-    if topmost {
-        crate::bar::apply_hwnd_topmost(dock as isize, true);
-    } else {
-        place_dock_on_desktop(app, dock);
+    let desired = crate::bar::desired_desktop_dock_labels(app);
+    for (label, window) in crate::bar::desktop_dock_windows(app) {
+        if !desired.contains(&label) { continue; }
+        let Ok(handle) = window.hwnd() else { continue };
+        let dock = handle.0 as HWND;
+        if IsWindowVisible(dock) == 0 || IsIconic(dock) != 0 {
+            ShowWindow(dock, SW_SHOWNOACTIVATE);
+        }
+        crate::bar::set_dock_visible(true);
+        if topmost {
+            crate::bar::apply_hwnd_topmost(dock as isize, true);
+        } else {
+            place_dock_on_desktop(app, dock);
+        }
     }
 }
 
@@ -555,7 +596,11 @@ unsafe fn place_dock_on_desktop(app: &AppHandle, dock: HWND) {
     };
 
     let shell = GetShellWindow();
-    if let Some(main) = window_hwnd(app, "main").filter(|main| IsWindowVisible(*main) != 0) {
+    if let Some(main) = desktop_hwnds(app)
+        .into_iter()
+        .filter(|main| IsWindowVisible(*main) != 0)
+        .last()
+    {
         if shell.is_null() || !is_above(shell, main) {
             place_above(dock, main);
             return;

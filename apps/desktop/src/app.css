@@ -24,6 +24,19 @@ body:not(.editing) #desk main { padding-bottom:0 }
 @media(max-height:650px){ body:not(.editing) #desk main { padding-bottom:104px!important } }
 body.widgets-only:not(.editing) { background:transparent }
 .widgets-only:not(.editing) #wall { display:none }
+body.layer-cards:not(.editing) { background:transparent; overflow:hidden }
+body.layer-cards #wall { display:none }
+body.layer-cards .desktop-files, body.layer-cards #desk footer, body.layer-cards .fallback { display:none }
+/* Desktop cards scale their inner layout with the resized card frame. */
+#desk .desk-card-scale { padding: 0 !important; }
+#desk .desk-card-scale > .card-fill {
+  display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+  padding: 16px 20px 20px;
+  zoom: var(--card-zoom, 1);
+}
+#desk .desk-card-scale.todo-widget > .card-fill { padding: 15px 14px 12px; }
+#desk .desk-card-scale.todo-widget.widget-type-list > .card-fill { padding: 16px 16px 14px; }
+#desk .desk-card-scale.fnmusic-card > .card-fill { padding: 14px 16px; }
 .widgets-only:not(.editing) #clock { text-shadow:0 1px 5px #0009,0 0 18px #0006 }
 .toggle { font-size:12px; opacity:.85 }
 [role=switch][aria-checked=true] .toggle { color:var(--accent); opacity:1 }

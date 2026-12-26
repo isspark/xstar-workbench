@@ -13,7 +13,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 const APP_ID: &str = "431960";
-const BROWSE_URL: &str = "https://steamcommunity.com/workshop/browse/";
+/// Steam serves the same community/workshop pages from an Akamai-backed
+/// `community.steamstatic.com` host as well as `steamcommunity.com`. On some
+/// networks (notably mainland China) `steamcommunity.com` is unreachable while
+/// `community.steamstatic.com` works, so prefer the static host and fall back
+/// to the canonical one.
+const BROWSE_BASES: [&str; 2] = [
+    "https://community.steamstatic.com/workshop/browse/",
+    "https://steamcommunity.com/workshop/browse/",
+];
+const COMMUNITY_BASE: &str = "https://community.steamstatic.com";
 const DETAILS_URL: &str = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/";
 const PAGE_SIZE: usize = 30;
 const DETAILS_BATCH: usize = 30;
@@ -34,6 +43,8 @@ const DEPOTDL_SHA256_X64: &str =
 const DEPOTDL_SHA256_ARM64: &str =
     "1449ba47775e9974036e615bedf00d72bef747cc5b93a78048ed4e0b2c63b2b3";
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; XStar-WallpaperEngine/1.0)";
+const BROWSE_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const GH_PROXY_PREFIXES: [&str; 4] = [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -47,6 +58,11 @@ const QR_TTL: Duration = Duration::from_secs(75);
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static STATE: OnceLock<Mutex<WorkshopState>> = OnceLock::new();
 static TOKEN_CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+/// When the Steam Web API is blocked/unreachable, skip it for a while and
+/// parse item detail pages from `community.steamstatic.com` instead.
+static DETAILS_API_DOWN_UNTIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+const DETAILS_API_COOLDOWN: Duration = Duration::from_secs(180);
+const DETAILS_API_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -190,20 +206,39 @@ fn decode_entities(input: &str) -> String {
         .replace("&#x27;", "'")
 }
 
-fn re_img() -> &'static Regex {
+fn re_anchor() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"sharedfiles/filedetails/\?id=(\d+)"[^>]*>\s*<img src="([^"]+)""#)
-            .expect("valid browse image regex")
+        // Steam's SSR page wraps each card in an anchor. Current builds put the
+        // image directly inside the anchor; older builds used an inner wrapper,
+        // and the title may be an `alt` attribute or the anchor text.
+        Regex::new(r#"(?s)<a\b[^>]*\bhref="[^"]*sharedfiles/filedetails/\?id=(\d+)"[^>]*>(.*?)</a>"#)
+            .expect("valid browse anchor regex")
     })
 }
 
-fn re_title() -> &'static Regex {
+fn re_img_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?is)<img\b[^>]*>"#).expect("valid img tag regex"))
+}
+
+fn re_src_attr() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"sharedfiles/filedetails/\?id=(\d+)">([^<]+)</a>"#)
-            .expect("valid browse title regex")
+        Regex::new(r#"(?is)\bsrc\s*=\s*"([^"]*)""#).expect("valid img src regex")
     })
+}
+
+fn re_alt_attr() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?is)\balt\s*=\s*"([^"]*)""#).expect("valid img alt regex")
+    })
+}
+
+fn re_tags() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"<[^>]+>"#).expect("valid tag strip regex"))
 }
 
 fn re_total() -> &'static Regex {
@@ -211,35 +246,71 @@ fn re_total() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"total_count\\*"\s*:\s*(\d+)"#).expect("valid total regex"))
 }
 
+/// Normalize a preview URL scraped from Steam's HTML into an absolute HTTPS URL.
+/// The CDN may be given as a protocol-relative or root-relative path in some
+/// page variants, which would otherwise resolve against the Tauri app origin.
+fn normalize_preview_url(raw: &str) -> String {
+    let decoded = decode_entities(raw.trim());
+    if decoded.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = decoded.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if decoded.starts_with('/') {
+        format!("{COMMUNITY_BASE}{decoded}")
+    } else if decoded.starts_with("https://steamcommunity.com/") {
+        decoded.replace("https://steamcommunity.com", COMMUNITY_BASE)
+    } else {
+        decoded
+    }
+}
+
 fn parse_browse_html(html: &str) -> (Vec<RawItem>, u64, bool) {
-    let mut img_by_id: HashMap<String, String> = HashMap::new();
-    for cap in re_img().captures_iter(html) {
+    let mut items: Vec<RawItem> = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    for cap in re_anchor().captures_iter(html) {
         let id = cap[1].to_string();
-        let src = decode_entities(&cap[2]);
-        img_by_id.entry(id).or_insert(src);
-    }
-    let mut title_by_id: HashMap<String, String> = HashMap::new();
-    for cap in re_title().captures_iter(html) {
-        let id = cap[1].to_string();
-        let title = decode_entities(cap[2].trim());
-        title_by_id.entry(id).or_insert(title);
-    }
-    let mut items = Vec::new();
-    let mut seen = HashSet::new();
-    for cap in re_img().captures_iter(html) {
-        let id = cap[1].to_string();
-        if !seen.insert(id.clone()) {
+        let inner = &cap[2];
+        let img_tag = re_img_tag().find(inner).map(|m| m.as_str());
+        let src = img_tag
+            .and_then(|tag| re_src_attr().captures(tag))
+            .map(|c| normalize_preview_url(&c[1]))
+            .unwrap_or_default();
+        let alt = img_tag
+            .and_then(|tag| re_alt_attr().captures(tag))
+            .map(|c| decode_entities(&c[1]).trim().to_string())
+            .unwrap_or_default();
+        let text = if img_tag.is_some() {
+            String::new()
+        } else {
+            let stripped = re_tags().replace_all(inner, " ");
+            decode_entities(stripped.trim())
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let title = if !alt.is_empty() { alt } else { text };
+        if let Some(&index) = index_by_id.get(&id) {
+            let item = &mut items[index];
+            if item.title.is_empty() && !title.is_empty() {
+                item.title = title;
+            }
+            if item.preview_url.is_empty() && !src.is_empty() {
+                item.preview_url = src;
+            }
             continue;
         }
+        index_by_id.insert(id.clone(), items.len());
         items.push(RawItem {
-            title: title_by_id
-                .get(&id)
-                .cloned()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "未命名".into()),
-            preview_url: img_by_id.get(&id).cloned().unwrap_or_default(),
             id,
+            title,
+            preview_url: src,
         });
+    }
+    for item in &mut items {
+        if item.title.is_empty() {
+            item.title = "未命名".into();
+        }
     }
     let total = re_total()
         .captures(html)
@@ -250,7 +321,17 @@ fn parse_browse_html(html: &str) -> (Vec<RawItem>, u64, bool) {
     (items, total, has_more)
 }
 
+fn normalize_sort(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mostrecent" | "timecreated" | "mostrecentupdated" => "mostrecent".into(),
+        "totaluniquesubscribers" | "mostsubscribed" => "totaluniquesubscribers".into(),
+        "toprated" => "toprated".into(),
+        _ => "trend".into(),
+    }
+}
+
 fn build_browse_url(
+    base: &str,
     query: &str,
     kind: Option<&str>,
     sort: &str,
@@ -260,7 +341,7 @@ fn build_browse_url(
     excluded: &[String],
 ) -> String {
     let mut url = format!(
-        "{BROWSE_URL}?appid={APP_ID}&section=readytouseitems&browsesort={}&p={}",
+        "{base}?appid={APP_ID}&section=readytouseitems&browsesort={}&p={}",
         urlencoding::encode(sort),
         page.max(1)
     );
@@ -305,12 +386,17 @@ fn build_browse_url(
     url
 }
 
-async fn fetch_browse_html(url: &str) -> Result<String, String> {
+async fn fetch_browse_html(urls: &[String]) -> Result<String, String> {
     let mut last_err = String::new();
-    for attempt in 0..2 {
+    // Try each official host once; the first is the Akamai-backed
+    // `community.steamstatic.com` which stays reachable where the canonical
+    // `steamcommunity.com` host is blocked.
+    for url in urls {
         match http_client()
             .get(url)
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("User-Agent", BROWSE_USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             .send()
             .await
         {
@@ -327,9 +413,9 @@ async fn fetch_browse_html(url: &str) -> Result<String, String> {
                 last_err = format!("访问 Steam 失败：{}", describe_reqwest_error(&e));
             }
         }
-        if attempt == 0 {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-        }
+    }
+    if last_err.is_empty() {
+        last_err = "访问 Steam 失败：没有可用的 Steam 社区地址".into();
     }
     Err(last_err)
 }
@@ -349,7 +435,35 @@ fn describe_reqwest_error(e: &reqwest::Error) -> String {
     }
 }
 
-async fn fetch_details(ids: &[String]) -> Result<HashMap<String, DetailItem>, String> {
+fn details_api_available() -> bool {
+    DETAILS_API_DOWN_UNTIL
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+        .map(|until| Instant::now() >= until)
+        .unwrap_or(true)
+}
+
+fn mark_details_api_down() {
+    if let Ok(mut guard) = DETAILS_API_DOWN_UNTIL
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+    {
+        *guard = Some(Instant::now() + DETAILS_API_COOLDOWN);
+    }
+}
+
+fn mark_details_api_up() {
+    if let Ok(mut guard) = DETAILS_API_DOWN_UNTIL
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+    {
+        *guard = None;
+    }
+}
+
+async fn fetch_details_api(ids: &[String]) -> Result<HashMap<String, DetailItem>, String> {
     let mut out = HashMap::new();
     for chunk in ids.chunks(DETAILS_BATCH) {
         let mut form = format!("itemcount={}", chunk.len());
@@ -359,38 +473,25 @@ async fn fetch_details(ids: &[String]) -> Result<HashMap<String, DetailItem>, St
             form.push('=');
             form.push_str(&urlencoding::encode(id));
         }
-        let mut last_err = String::new();
-        let mut parsed: Option<Value> = None;
-        for attempt in 0..2 {
-            match http_client()
-                .post(DETAILS_URL)
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(form.clone())
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                    Ok(value) => {
-                        parsed = Some(value);
-                        break;
-                    }
-                    Err(e) => last_err = format!("解析工坊详情失败：{e}"),
-                },
-                Ok(resp) => {
-                    last_err = format!("获取工坊详情失败（HTTP {}）", resp.status().as_u16());
-                }
-                Err(e) => {
-                    last_err = format!("获取工坊详情失败：{}", describe_reqwest_error(&e));
-                }
-            }
-            if attempt == 0 {
-                tokio::time::sleep(Duration::from_millis(400)).await;
-            }
+        let response = http_client()
+            .post(DETAILS_URL)
+            .timeout(DETAILS_API_TIMEOUT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form)
+            .send()
+            .await
+            .map_err(|e| format!("获取工坊详情失败：{}", describe_reqwest_error(&e)))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "获取工坊详情失败（HTTP {}）",
+                response.status().as_u16()
+            ));
         }
-        let Some(value) = parsed else {
-            return Err(last_err);
-        };
+        let value = response
+            .json::<Value>()
+            .await
+            .map_err(|e| format!("解析工坊详情失败：{e}"))?;
         let list = value
             .get("response")
             .and_then(|v| v.get("publishedfiledetails"))
@@ -431,11 +532,11 @@ async fn fetch_details(ids: &[String]) -> Result<HashMap<String, DetailItem>, St
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
-                    preview_url: item
-                        .get("preview_url")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    preview_url: normalize_preview_url(
+                        item.get("preview_url")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    ),
                     kind: pretty_kind(&tags),
                     tags,
                     subscriptions: item.get("subscriptions").and_then(Value::as_u64),
@@ -449,6 +550,219 @@ async fn fetch_details(ids: &[String]) -> Result<HashMap<String, DetailItem>, St
                         .filter(|v| !v.is_empty()),
                 },
             );
+        }
+    }
+    Ok(out)
+}
+
+fn parse_size_label(raw: &str) -> Option<u64> {
+    let cleaned = raw.trim().replace(',', "");
+    let mut parts = cleaned.split_whitespace();
+    let number = parts.next()?.parse::<f64>().ok()?;
+    let unit = parts.next().unwrap_or("B").to_ascii_uppercase();
+    let factor = match unit.as_str() {
+        "KB" => 1024.0,
+        "MB" => 1024.0 * 1024.0,
+        "GB" => 1024.0 * 1024.0 * 1024.0,
+        "TB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => 1.0,
+    };
+    Some((number * factor).round() as u64)
+}
+
+/// Parse a workshop item page served by `community.steamstatic.com`. The SSR
+/// markup carries the same title, preview, tags, stats and description that
+/// `GetPublishedFileDetails` returns, without depending on the often-blocked
+/// `api.steampowered.com` host.
+fn parse_item_html(id: &str, html: &str) -> Option<DetailItem> {
+    let title_re = Regex::new(r#"(?s)<div class="workshopItemTitle">(.*?)</div>"#).ok()?;
+    let mut title = title_re
+        .captures(html)
+        .map(|c| decode_entities(re_tags().replace_all(&c[1], " ").trim()))
+        .unwrap_or_default();
+    if title.is_empty() {
+        let fallback = Regex::new(r#"(?s)<title>Steam Workshop::(.*?)</title>"#).ok()?;
+        title = fallback
+            .captures(html)
+            .map(|c| decode_entities(c[1].trim()))
+            .unwrap_or_default();
+    }
+    let meta_preview = Regex::new(r#"(?is)<meta\s+property="og:image"\s+content="([^"]+)""#)
+        .ok()
+        .and_then(|re| re.captures(html))
+        .map(|c| c[1].to_string());
+    let img_preview = Regex::new(r#"(?is)<img[^>]*\bid="previewImage"[^>]*\bsrc="([^"]+)""#)
+        .ok()
+        .and_then(|re| re.captures(html))
+        .map(|c| c[1].to_string());
+    let preview_url =
+        normalize_preview_url(meta_preview.or(img_preview).unwrap_or_default().as_str());
+    if title.is_empty() && preview_url.is_empty() {
+        return None;
+    }
+
+    let mut tags: Vec<String> = Vec::new();
+    if let Ok(tag_block) = Regex::new(r#"(?is)<div[^>]*class="workshopTags"[^>]*>(.*?)</div>"#) {
+        if let Ok(anchor) = Regex::new(r#"(?is)<a\b[^>]*>(.*?)</a>"#) {
+            for block in tag_block.captures_iter(html) {
+                for cap in anchor.captures_iter(&block[1]) {
+                    let tag = decode_entities(re_tags().replace_all(&cap[1], " ").trim());
+                    let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !tag.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                        tags.push(tag);
+                    }
+                }
+            }
+        }
+    }
+
+    let stat_number = |label: &str| -> Option<u64> {
+        let pattern = format!(
+            r#"(?is)<td>\s*([0-9][0-9,]*)\s*</td>\s*<td>\s*{}\s*</td>"#,
+            regex::escape(label)
+        );
+        Regex::new(&pattern)
+            .ok()
+            .and_then(|re| re.captures(html))
+            .and_then(|c| c[1].replace(',', "").parse::<u64>().ok())
+    };
+
+    let mut file_size = None;
+    if let (Ok(left_re), Ok(right_re)) = (
+        Regex::new(r#"(?is)<div class="detailsStatLeft">\s*(.*?)\s*</div>"#),
+        Regex::new(r#"(?is)<div class="detailsStatRight">\s*(.*?)\s*</div>"#),
+    ) {
+        let rights: Vec<String> = right_re
+            .captures_iter(html)
+            .map(|c| decode_entities(re_tags().replace_all(&c[1], " ").trim()))
+            .collect();
+        for (idx, cap) in left_re.captures_iter(html).enumerate() {
+            let label = decode_entities(re_tags().replace_all(&cap[1], " ").trim());
+            if label.eq_ignore_ascii_case("File Size") {
+                file_size = rights.get(idx).and_then(|v| parse_size_label(v));
+                break;
+            }
+        }
+    }
+
+    let description = Regex::new(r#"(?is)<div class="workshopItemDescription"[^>]*>(.*?)</div>"#)
+        .ok()
+        .and_then(|re| re.captures(html))
+        .map(|c| {
+            let with_breaks = Regex::new(r#"(?i)<br\s*/?>"#)
+                .map(|re| re.replace_all(&c[1], "\n").to_string())
+                .unwrap_or_else(|_| c[1].to_string());
+            decode_entities(re_tags().replace_all(&with_breaks, " ").trim())
+        })
+        .unwrap_or_default();
+
+    let creator = Regex::new(
+        r#"(?is)<div class="creatorsBlock">.*?<div class="friendBlockContent">\s*([^<\r\n]+)"#,
+    )
+    .ok()
+    .and_then(|re| re.captures(html))
+    .map(|c| decode_entities(c[1].trim()))
+    .filter(|v| !v.is_empty());
+
+    Some(DetailItem {
+        id: id.to_string(),
+        title,
+        description,
+        preview_url,
+        kind: pretty_kind(&tags),
+        tags,
+        subscriptions: stat_number("Current Subscribers"),
+        favorited: stat_number("Current Favorites"),
+        time_created: None,
+        time_updated: None,
+        file_size,
+        creator,
+    })
+}
+
+async fn fetch_item_html(id: &str) -> Result<DetailItem, String> {
+    let url = format!("{COMMUNITY_BASE}/sharedfiles/filedetails/?id={id}");
+    let response = http_client()
+        .get(&url)
+        .timeout(Duration::from_secs(12))
+        .header("User-Agent", BROWSE_USER_AGENT)
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|e| describe_reqwest_error(&e))?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    let html = response
+        .text()
+        .await
+        .map_err(|e| format!("读取详情页失败：{e}"))?;
+    parse_item_html(id, &html).ok_or_else(|| "详情页内容不完整".into())
+}
+
+async fn fetch_details_html(ids: &[String]) -> Result<HashMap<String, DetailItem>, String> {
+    use futures_util::StreamExt;
+    let results: Vec<(String, Result<DetailItem, String>)> =
+        futures_util::stream::iter(ids.iter().cloned())
+            .map(|id| async move {
+                let result = fetch_item_html(&id).await;
+                (id, result)
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+    let mut out = HashMap::new();
+    let mut last_err = String::new();
+    for (id, result) in results {
+        match result {
+            Ok(detail) => {
+                out.insert(id, detail);
+            }
+            Err(err) => last_err = err,
+        }
+    }
+    if out.is_empty() {
+        Err(format!("读取详情页失败：{last_err}"))
+    } else {
+        Ok(out)
+    }
+}
+
+async fn fetch_details(ids: &[String]) -> Result<HashMap<String, DetailItem>, String> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut out = if details_api_available() {
+        match fetch_details_api(ids).await {
+            Ok(map) => {
+                mark_details_api_up();
+                map
+            }
+            Err(api_err) => {
+                mark_details_api_down();
+                return fetch_details_html(ids)
+                    .await
+                    .map_err(|html_err| format!("{api_err}；{html_err}"));
+            }
+        }
+    } else {
+        HashMap::new()
+    };
+    if out.len() >= ids.len() {
+        return Ok(out);
+    }
+    let missing: Vec<String> = ids
+        .iter()
+        .filter(|id| !out.contains_key(*id))
+        .cloned()
+        .collect();
+    if let Ok(fallback) = fetch_details_html(&missing).await {
+        for (id, detail) in fallback {
+            out.entry(id).or_insert(detail);
         }
     }
     Ok(out)
@@ -487,30 +801,37 @@ pub async fn workshop_search(
     } else {
         Some(kind)
     };
-    let sort = sort
-        .unwrap_or_else(|| "trend".into())
-        .trim()
-        .to_string();
-    let sort = if sort.is_empty() { "trend".into() } else { sort };
+    let sort = normalize_sort(&sort.unwrap_or_else(|| "trend".into()));
     let page = page.unwrap_or(1).max(1);
     let tags = tags.unwrap_or_default();
     let excluded = excluded_tags.unwrap_or_default();
 
-    let url = build_browse_url(
-        &query,
-        kind.as_deref(),
-        &sort,
-        days,
-        page,
-        &tags,
-        &excluded,
-    );
-    let html = fetch_browse_html(&url).await?;
+    let urls: Vec<String> = BROWSE_BASES
+        .iter()
+        .map(|base| {
+            build_browse_url(
+                base,
+                &query,
+                kind.as_deref(),
+                &sort,
+                days,
+                page,
+                &tags,
+                &excluded,
+            )
+        })
+        .collect();
+    let html = fetch_browse_html(&urls).await?;
     let (raw_items, total, raw_has_more) = parse_browse_html(&html);
     let ids: Vec<String> = raw_items.iter().map(|item| item.id.clone()).collect();
     let mut degraded = false;
     let details = match fetch_details(&ids).await {
-        Ok(map) => map,
+        Ok(map) => {
+            if map.len() < ids.len() {
+                degraded = true;
+            }
+            map
+        }
         Err(_) => {
             degraded = true;
             HashMap::new()
@@ -591,10 +912,7 @@ pub async fn workshop_search(
         "totaluniquesubscribers" => {
             items.sort_by(|a, b| b.subscriptions.unwrap_or(0).cmp(&a.subscriptions.unwrap_or(0)));
         }
-        "totalfavorited" => {
-            items.sort_by(|a, b| b.favorited.unwrap_or(0).cmp(&a.favorited.unwrap_or(0)));
-        }
-        "timecreated" | "mostrecent" => {
+        "mostrecent" => {
             items.sort_by(|a, b| b.time_created.unwrap_or(0).cmp(&a.time_created.unwrap_or(0)));
         }
         _ => {}
@@ -2757,8 +3075,77 @@ mod tests {
     }
 
     #[test]
+    fn parses_current_steam_ssr_workshop_cards() {
+        // Mirrors Steam's 2025+ community markup: hashed classes, image inside
+        // the filtered-items anchor, title only in `alt`, and escaped totals.
+        let html = r#"
+        <div class="Panel"><div class="_7-YnTYBrWGM-"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3859639727" class="SxMdVrGe9aY-" style="--cursor:pointer"><img src="https://images.steamusercontent.com/ugc/9829948492260638790/CC03/?ima=fit&amp;impolicy=Letterbox&amp;imw=322&amp;imh=322" alt="[4K] 原神 · 哥伦比娅" loading="lazy" class=""/></a></div></div>
+        <div class="Panel"><div class="_7-YnTYBrWGM-"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3863428650" class="SxMdVrGe9aY-"><img alt="Second &amp; Two" src="//images.steamusercontent.com/ugc/2/" class=""/></a></div></div>
+        <script>{"total_count\":2991920,\"results\":[]}</script>
+        "#;
+        let (items, total, _more) = parse_browse_html(html);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "3859639727");
+        assert_eq!(items[0].title, "[4K] 原神 · 哥伦比娅");
+        assert_eq!(
+            items[0].preview_url,
+            "https://images.steamusercontent.com/ugc/9829948492260638790/CC03/?ima=fit&impolicy=Letterbox&imw=322&imh=322"
+        );
+        assert_eq!(items[1].title, "Second & Two");
+        assert_eq!(items[1].preview_url, "https://images.steamusercontent.com/ugc/2/");
+        assert_eq!(total, 2991920);
+    }
+
+    #[test]
+    fn parses_item_detail_html_when_api_is_blocked() {
+        let html = r##"
+        <meta property="og:image" content="https://images.steamusercontent.com/ugc/1/a/?imw=512&amp;ima=fit">
+        <div class="workshopItemTitle">Cute &amp; Angel</div>
+        <div class="workshopTags"><span class="workshopTagsTitle">Type:&nbsp;</span><a href="#">Scene</a></div>
+        <div class="workshopTags"><a href="#">Anime</a></div>
+        <div class="detailsStatLeft">File Size </div>
+        <div class="detailsStatLeft">Posted </div>
+        <div class="detailsStatRight">453.363 KB</div>
+        <div class="detailsStatRight">21 Dec @ 12:55am</div>
+        <table class="stats_table">
+          <tr><td>18</td><td>Unique Visitors</td></tr>
+          <tr><td>179</td><td>Current Subscribers</td></tr>
+          <tr><td>20</td><td>Current Favorites</td></tr>
+        </table>
+        <div class="creatorsBlock"><div class="friendBlockContent">neefir<br></div></div>
+        <div class="workshopItemDescription" id="highlightContent">hello<br>world &amp; more</div>
+        "##;
+        let item = parse_item_html("123", html).expect("details");
+        assert_eq!(item.id, "123");
+        assert_eq!(item.title, "Cute & Angel");
+        assert_eq!(
+            item.preview_url,
+            "https://images.steamusercontent.com/ugc/1/a/?imw=512&ima=fit"
+        );
+        assert_eq!(item.tags, vec!["Scene", "Anime"]);
+        assert_eq!(item.kind, "scene");
+        assert_eq!(item.subscriptions, Some(179));
+        assert_eq!(item.favorited, Some(20));
+        assert_eq!(
+            item.file_size,
+            Some((453.363_f64 * 1024.0).round() as u64)
+        );
+        assert_eq!(item.description, "hello\nworld & more");
+        assert_eq!(item.creator.as_deref(), Some("neefir"));
+    }
+
+    #[test]
+    fn normalizes_workshop_sorts() {
+        assert_eq!(normalize_sort("timecreated"), "mostrecent");
+        assert_eq!(normalize_sort("mostrecent"), "mostrecent");
+        assert_eq!(normalize_sort("mostsubscribed"), "totaluniquesubscribers");
+        assert_eq!(normalize_sort("bogus"), "trend");
+    }
+
+    #[test]
     fn builds_browse_url_with_kind_and_query() {
         let url = build_browse_url(
+            BROWSE_BASES[0],
             "neon cat",
             Some("scene"),
             "trend",
@@ -2774,6 +3161,23 @@ mod tests {
         assert!(url.contains("requiredtags[]=Scene"));
         assert!(url.contains("excludedtags[]=Video"));
         assert!(url.contains("days=7"));
+        assert!(url.starts_with("https://community.steamstatic.com/workshop/browse/"));
+    }
+
+    #[test]
+    fn rewrites_relative_and_blocked_preview_hosts() {
+        assert_eq!(
+            normalize_preview_url("/ugc/1/a.jpg"),
+            "https://community.steamstatic.com/ugc/1/a.jpg"
+        );
+        assert_eq!(
+            normalize_preview_url("https://steamcommunity.com/ugc/1/a.jpg"),
+            "https://community.steamstatic.com/ugc/1/a.jpg"
+        );
+        assert_eq!(
+            normalize_preview_url("https://images.steamusercontent.com/ugc/1/a.jpg"),
+            "https://images.steamusercontent.com/ugc/1/a.jpg"
+        );
     }
 
     #[test]
@@ -2834,4 +3238,5 @@ mod tests {
         assert_eq!(parse_last_percent(" 12.50% /tmp/a\n"), Some(12.5));
         assert_eq!(parse_last_percent("nope"), None);
     }
+
 }

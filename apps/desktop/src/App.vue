@@ -2,7 +2,7 @@
 import {computed,nextTick,onMounted,onUnmounted,ref,watch,type Component} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
-import {Activity,ArrowUpRight,Blocks,CalendarDays,ChevronLeft,ChevronRight,Columns3,Ellipsis,Folder,Hexagon,Layers,ListTodo,Music2,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,Trash2,X,AppWindow} from 'lucide-vue-next'
+import {Activity,ArrowUpRight,Blocks,CalendarDays,ChevronLeft,ChevronRight,Columns3,Ellipsis,Folder,Hexagon,Layers,ListTodo,Monitor,Music2,Palette,PanelLeftClose,PanelLeftOpen,Plus,Settings,Sparkles,SquareTerminal,Terminal,Timer,Trash2,X,AppWindow} from 'lucide-vue-next'
 import {getCurrentWindow} from '@tauri-apps/api/window'
 import {isFileKey,refreshFiles} from './fileLibrary'
 import ControlCenter from './ControlCenter.vue'
@@ -22,7 +22,9 @@ import PomodoroDesktop from './PomodoroDesktop.vue'
 import PomodoroPage from './PomodoroPage.vue'
 import FnMusicDesktop from './FnMusicDesktop.vue'
 import FnMusicPage from './FnMusicPage.vue'
-import {applyTodoRoute,loadTodo,addWidget,removeWidget} from './todo'
+import {setMonitorScope,scopedStorageGet,scopedStorageSet} from './monitorScope'
+import {setCardScope,isCardVisible,cardOwnerKey} from './cardScope'
+import {applyTodoRoute,loadTodo,saveTodo,addWidget,removeWidget} from './todo'
 import {usePomodoro} from './usePomodoro'
 import {launchProgram,programName,loadIcons,refreshPrograms,refreshPortable,resolvePin,type Card} from './programs'
 
@@ -36,8 +38,24 @@ declare function toast(message:string):void
 declare const logo:string
 const brand=logo
 const native=getCurrentWindow(),isPanel=native.label==='panel'
+// Every desktop monitor is split into two native windows: the background
+// layer (`main` / `main-<key>`) and the transparent cards layer (`cards` /
+// `cards-<key>`). The panel keeps `?panel` and renders a full preview while
+// editing a theme.
+const searchParams=new URLSearchParams(location.search)
+const layer=isPanel?'panel':(searchParams.get('layer')||((native.label==='cards'||native.label.startsWith('cards-'))?'cards':'background'))
+const isCardsWindow=!isPanel&&layer==='cards'
+const isBackgroundWindow=!isPanel&&!isCardsWindow
+const showCardLayer=isPanel||isCardsWindow
+const showBackgroundLayer=isPanel||isBackgroundWindow
+const monitorScope=isPanel?'':(searchParams.get('monitor')||(native.label.startsWith('main-')?native.label.slice(5):native.label.startsWith('cards-')?native.label.slice(6):''))
+setMonitorScope(monitorScope)
+;(window as any).__xstarMonitorScope=monitorScope
+;(window as any).__xstarLayer=layer
 const {present}=usePageWindow()
 document.body.classList.toggle('native-panel',isPanel)
+document.body.classList.toggle('layer-cards',isCardsWindow)
+document.body.classList.toggle('layer-background',isBackgroundWindow)
 const channel=new BroadcastChannel('xstar-pages')
 const edges=['North','South','East','West','NorthWest','NorthEast','SouthWest','SouthEast'] as const
 function drag(e:MouseEvent){
@@ -56,7 +74,8 @@ function cancelPage(event:Event){
   if(pageHistory.value.length){event.preventDefault();void backPage()}
 }
 type Plugin={id:string;name:string;installed:boolean;enabled:boolean;blocked:boolean;description:string}
-type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];hidden_cards?:string[];theme:unknown;safe_mode:boolean;interval?:number;monitor_card?:Partial<MonitorCardConfig>;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean}
+type DisplayCards='shared'|'per_monitor'
+type Config={pins:string[];cards:Card[]|null;projects:string[];recent:[string,string][];hidden:string[];hidden_cards?:string[];theme:unknown;safe_mode:boolean;interval?:number;monitor_card?:Partial<MonitorCardConfig>;dock_always_on_top:boolean;win_d_xstar_desktop?:boolean;hide_native_taskbar?:boolean;displays?:{desktop?:'primary'|'all';dock?:'primary'|'per_monitor';notifications?:'primary'|'source';cards?:DisplayCards};card_monitors?:Record<string,string>}
 const titles={launcher:'开始',studio:'外观',group:'管理分组',metrics:'系统资源',ai:'新建 AI 会话',todo:'待办事项',pomodoro:'番茄时钟',fnmusic:'音乐管理',plugins:'插件中心',settings:'设置',windows:'切换窗口'}
 const pageIcons={launcher:Layers,studio:Palette,group:Folder,metrics:Activity,ai:Sparkles,todo:ListTodo,pomodoro:Timer,fnmusic:Music2,plugins:Blocks,settings:Settings,windows:AppWindow}
 type Page=keyof typeof titles
@@ -70,8 +89,31 @@ const baseTabs:NavTab[]=[
   {id:'settings',label:'设置',icon:Settings},
 ]
 const plugins=ref<Plugin[]>([]), hidden=ref<string[]>([]), hiddenCards=ref<string[]>([]), quiet=ref(false)
+const displayCards=ref<DisplayCards>('shared')
+const desktopPolicy=ref<'primary'|'all'>('primary')
+const cardMonitors=ref<Record<string,string>>({})
+const primaryMonitorKey=ref('')
+const displayMonitors=ref<{key:string;name:string;primary:boolean;width:number;height:number;scale:number}[]>([])
+const activeMonitorKey=computed(()=>monitorScope||primaryMonitorKey.value)
+function applyCardScope(){
+  setCardScope({
+    independent:!isPanel&&displayCards.value==='per_monitor',
+    current:activeMonitorKey.value,
+    primary:primaryMonitorKey.value,
+    monitors:displayMonitors.value.filter(m=>desktopPolicy.value==='all'||m.primary).map(m=>m.key),
+    owners:cardMonitors.value,
+  })
+}
+watch([displayCards,cardMonitors,primaryMonitorKey,desktopPolicy],applyCardScope,{deep:true})
 const active=(id:string)=>plugins.value.some(p=>p.id===id&&p.enabled)&&!hidden.value.includes(id)
-const cardShown=(id:string)=>active(id)&&!hiddenCards.value.includes(id)
+const activeCard=(id:string)=>active(id)&&!hiddenCards.value.includes(id)
+const cardShown=(id:string)=>activeCard(id)&&isCardVisible(id)
+const visibleCards=computed(()=>cards.value.filter(c=>isCardVisible('group-'+c.id)))
+const moveTargets=computed(()=>displayCards.value==='per_monitor'?displayMonitors.value.filter(m=>m.key!==activeMonitorKey.value&&(desktopPolicy.value==='all'||m.primary)):[])
+function cardMonitorName(id:string){
+  const owner=cardOwnerKey(id)
+  return displayMonitors.value.find(m=>m.key===owner)?.name||owner||'其他桌面'
+}
 const pomodoro=usePomodoro()
 const sidebarCollapsed=ref(localStorage.getItem('xstar-sidebar')==='collapsed')
 const SIDEBAR_DEFAULT=188,SIDEBAR_MIN=148,SIDEBAR_MAX=320
@@ -135,7 +177,7 @@ const settingsTab=ref('desktop')
 type PageEntry={page:Page;index:string}
 const pageHistory=ref<PageEntry[]>([])
 const panelOpen=ref(false),barEnabled=ref(false),shortcuts=ref<string[]>([])
-const monitorEnabled=()=>isPanel?page.value==='metrics'&&panelOpen.value&&active('monitor'):active('monitor')&&!quiet.value
+const monitorEnabled=()=>isPanel?page.value==='metrics'&&panelOpen.value&&active('monitor'):isCardsWindow&&active('monitor')&&!quiet.value
 const {snapshot:monitorSnapshot,history:monitorHistory,status:monitorStatus,error:monitorError}=useMonitor({
   enabled:monitorEnabled,
   interval:()=>interval.value,
@@ -173,12 +215,20 @@ const recent=ref<[string,string][]>([])
 const sessions=computed(()=>recent.value.filter(([,id])=>active(id)).slice(0,2))
 const nameOf=(id:string)=>plugins.value.find(p=>p.id===id)?.name
 let clock:number, stop:UnlistenFn|undefined
-const {start,mode,setMode,safeMode,autoStart,loginStart}=useResident(()=>openPage('settings'),report)
-const desktopItemsVisible=ref(localStorage.getItem('xstar-desktop-items')!=='hidden')
+const {start,mode,setMode,safeMode,autoStart,loginStart}=useResident(()=>{if(isBackgroundWindow&&!monitorScope)openPage('settings')},report)
+const desktopItemsVisible=ref(scopedStorageGet('xstar-desktop-items')!=='hidden')
+const pendingMonitor=ref<string|undefined>(undefined)
+const panelMonitor=ref('')
+async function presentPanelOnTarget(){
+  const target=pendingMonitor.value!==undefined?pendingMonitor.value:panelMonitor.value
+  await present(target||undefined)
+  if(pendingMonitor.value!==undefined)panelMonitor.value=pendingMonitor.value
+  pendingMonitor.value=undefined
+}
 const dockOrder=ref<string[]|undefined>()
 const dockPins=()=>dockOrder.value??pins.value
 watch(pins,rows=>{if(!dockOrder.value||dockOrder.value.some(id=>!rows.includes(id)))dockOrder.value=undefined},{deep:true})
-const dockState=useDockTasks(()=>active('dock')&&(!isPanel||panelOpen.value&&['windows','launcher'].includes(page.value)),dockPins,report)
+const dockState=useDockTasks(()=>active('dock')&&(isPanel?panelOpen.value&&['windows','launcher'].includes(page.value):isBackgroundWindow),dockPins,report)
 const {items,icons,choices,chosen,selected,activate,toggle}=dockState
 const dockItems=items
 const footerLogo=ref(Number(document.body.dataset.dockLogo)===1?1:Number(document.body.dataset.dockLogo)===2?2:0)
@@ -221,7 +271,7 @@ function startDockDrag(e:PointerEvent){
   node.addEventListener('pointermove',move);node.addEventListener('pointerup',end);node.addEventListener('pointercancel',end);node.setPointerCapture(e.pointerId)
 }
 function focusDock(){if(!isPanel&&barEnabled.value)void invoke('dock_focus').catch(()=>{})}
-function toggleDesktopItems(){desktopItemsVisible.value=!desktopItemsVisible.value;localStorage.setItem('xstar-desktop-items',desktopItemsVisible.value?'visible':'hidden')}
+function toggleDesktopItems(){desktopItemsVisible.value=!desktopItemsVisible.value;scopedStorageSet('xstar-desktop-items',desktopItemsVisible.value?'visible':'hidden')}
 let reorder:{key:string;axis:'x'|'y'}|undefined,suppressDockClick=false
 function beginDockReorder(e:PointerEvent,item:DockItem){
   if(e.button!==0||!e.isPrimary||!item.pinned)return
@@ -292,8 +342,10 @@ function menu(item?:DockItem){
   cancelPress();clear()
   if(!editing.value)void dockMenu(item).catch(report)
 }
-function openAction(action:string){
+function openAction(action:string,monitor?:string){
+  if(monitor!==undefined)pendingMonitor.value=monitor
   if(action==='start'){toggleLauncher();return}
+  cancelPress();clear()
   if(!available())return
   if(isPanel&&modal.value?.open&&action==='settings'&&page.value==='settings')return
   if(action==='dock-style')openStudio(3)
@@ -324,9 +376,24 @@ async function setMonitorCardItem(key:MonitorCardItemKey,enabled:boolean){
   try{monitorCard.value={...MONITOR_CARD_DEFAULT,...await invoke<Partial<MonitorCardConfig>>('set_monitor_card_item',{key,enabled})};changed()}
   catch(e){report(e)}
 }
+async function refreshDisplays(){
+  try{
+    const payload=await invoke<{monitors:{key:string;name:string;primary:boolean;width:number;height:number;scale:number}[];config:{desktop?:string;cards?:DisplayCards}}>('display_list')
+    displayMonitors.value=payload.monitors
+    primaryMonitorKey.value=payload.monitors.find(m=>m.primary)?.key||''
+    ;(window as any).__xstarPrimaryMonitor=primaryMonitorKey.value
+    desktopPolicy.value=payload.config.desktop==='all'?'all':'primary'
+    if(payload.config.cards==='per_monitor'||payload.config.cards==='shared')displayCards.value=payload.config.cards
+    applyCardScope()
+  }catch(e){report(e)}
+}
 async function refresh(){
   const [list,cfg]=await Promise.all([invoke<Plugin[]>('get_plugins'),invoke<Config>('get_config')])
   plugins.value=list
+  displayCards.value=cfg.displays?.cards==='per_monitor'?'per_monitor':'shared'
+  desktopPolicy.value=cfg.displays?.desktop==='all'?'all':'primary'
+  cardMonitors.value=cfg.card_monitors??{}
+  applyCardScope()
   hidden.value=cfg.hidden
   hiddenCards.value=cfg.hidden_cards??[]
   interval.value=cfg.interval??2
@@ -337,7 +404,7 @@ async function refresh(){
   dockAlwaysOnTop.value=cfg.dock_always_on_top
   winDAppDesktop.value=cfg.win_d_xstar_desktop!==false
   hideNativeTaskbar.value=cfg.hide_native_taskbar!==false
-  if(!isPanel)desktopDockWindow.value=await invoke<boolean>('sync_desktop_dock')
+  if(!isPanel)desktopDockWindow.value=await invoke<boolean>('desktop_dock_visible')
   if(isPanel&&!cfg.safe_mode&&active('dock'))void refreshPortable(cfg.pins).catch(report)
   if(isPanel&&!cfg.safe_mode&&active('dock')&&cfg.pins.length)void refreshPrograms().then(()=>loadIcons(cfg.pins.map(resolvePin))).catch(report)
   cards.value=cfg.cards??[]
@@ -357,6 +424,34 @@ function report(e:unknown){
   if(modal.value?.open)error.value=String(e)
   else toast(String(e))
 }
+async function claimCard(cardId:string){
+  if(isPanel||displayCards.value!=='per_monitor')return
+  const monitor=activeMonitorKey.value
+  if(!monitor)return
+  try{
+    await invoke('set_card_monitor',{cardId,monitor})
+    const cfg=await invoke<Config>('get_config')
+    cardMonitors.value=cfg.card_monitors??{}
+    applyCardScope()
+    channel.postMessage({refresh:true})
+  }catch(e){report(e)}
+}
+type TransferCardPayload={cardId:string;frameCard?:string|null;grabX:number;grabY:number;width:number;height:number;slotHeight?:number;target?:string|null;sourceScale?:number}
+async function transferCard(payload:TransferCardPayload){
+  if(isPanel||displayCards.value!=='per_monitor')return {moved:false}
+  try{
+    const result=await invoke<{moved:boolean;target?:string;x?:number;y?:number}>('move_card_to_monitor',payload)
+    if(result?.moved){
+      const cfg=await refresh()
+      applyCardScope()
+      updateStudioTheme(cfg.theme)
+      if(payload.cardId.startsWith('todo:'))await loadTodo(true).catch(report)
+      channel.postMessage({refresh:true,themeChanged:true,todoReload:payload.cardId.startsWith('todo:')})
+    }
+    return result
+  }catch(e){report(e);return {moved:false}}
+}
+;(window as any).xstarTransferCard=transferCard
 function openStudio(tab=0){
   if(!isPanel){requestPage('studio',String(tab));return}
   void showStudio(tab).catch(report)
@@ -395,9 +490,9 @@ async function showStudio(tab:number){
     studioReady=true
   }else updateStudioTheme(cfg.theme)
   studio(tab)
-  if(!wasOpen){
+  if(!wasOpen||pendingMonitor.value!==undefined){
     await native.setTitle('XStar')
-    await present()
+    await presentPanelOnTarget()
   }
   if(!dlg.open)dlg.showModal()
 }
@@ -422,7 +517,7 @@ async function run(task:()=>Promise<void>){
   try{await task()}catch(e){report(e)}finally{busy.value=false}
 }
 function syncDesktop(){
-  channel.postMessage({state:{mode:mode.value,quiet:quiet.value,bar:barEnabled.value,style:document.body.dataset.style,accent:document.body.style.getPropertyValue('--accent'),width:innerWidth,height:innerHeight}})
+  channel.postMessage({state:{mode:mode.value,quiet:quiet.value,bar:barEnabled.value,style:document.body.dataset.style,accent:document.body.style.getPropertyValue('--accent'),width:innerWidth,height:innerHeight,monitor:monitorScope,layer}})
 }
 function toggleQuiet(){channel.postMessage({quiet:!quiet.value});modal.value?.close()}
 function changed(){
@@ -439,6 +534,7 @@ async function receive({data}:MessageEvent){
       updateStudioTheme(data.themePreview,false)
     }
     if(data.refresh){await refresh();if(!isPanel)theme()}
+    if(data.dismissCardMenu)closeCardMenu()
     if(data.dockTop!==undefined)dockAlwaysOnTop.value=!!data.dockTop
     if(data.nativeTaskbar!==undefined)hideNativeTaskbar.value=!!data.nativeTaskbar
     if(isPanel){
@@ -452,6 +548,7 @@ async function receive({data}:MessageEvent){
       if(data.page){
         channel.postMessage({received:true})
         const request=++pageRequest
+        if(data.monitor!==undefined)pendingMonitor.value=data.monitor||''
         if(data.page==='studio'){
           if(!editing.value)await showStudio(Number(data.index)||0)
           return
@@ -473,9 +570,10 @@ async function receive({data}:MessageEvent){
       }
     }else{
        if(data.desktopDockReady)desktopDockWindow.value=true
-       if(data.mode)setMode(data.mode)
+      if(data.mode)setMode(data.mode)
       if(data.quiet!==undefined)quiet.value=data.quiet
       if(data.themeChanged)updateStudioTheme((await refresh()).theme)
+      if(data.todoReload&&active('todo'))void loadTodo(true).catch(report)
       if(data.ready&&pendingPage){const {target,index,toggle}=pendingPage;requestPage(target,index,!!toggle)}
       if(data.received)pendingPage=undefined
     }
@@ -484,13 +582,13 @@ async function receive({data}:MessageEvent){
 let pendingPage:{target:Page|'studio';index:string;toggle?:boolean}|undefined
 function requestPage(target:Page|'studio',index:string,toggle=false){
   pendingPage={target,index,toggle};syncDesktop()
-  channel.postMessage({page:target,index,toggle,selected:selected.value,project:project.value,tool:tool.value})
+  channel.postMessage({page:target,index,toggle,selected:selected.value,project:project.value,tool:tool.value,monitor:monitorScope})
 }
 if(!isPanel)watch([mode,quiet,barEnabled],syncDesktop)
 onMounted(async()=>{
   try{
     channel.onmessage=receive
-    window.addEventListener('pointerdown',cardMenuOutside,true)
+    window.addEventListener('pointerdown',cardMenuPointer,true)
     window.addEventListener('keydown',cardMenuKey,true)
     window.addEventListener('blur',closeCardMenu)
     window.addEventListener('resize',closeCardMenu)
@@ -504,11 +602,24 @@ onMounted(async()=>{
     listeners.push(await listen<boolean>('bar-enabled',e=>barEnabled.value=e.payload))
     listeners.push(await listen<boolean>('native-taskbar-setting',e=>hideNativeTaskbar.value=e.payload))
     listeners.push(await listen<boolean>('desktop-dock-enabled',e=>desktopDockWindow.value=e.payload))
+    listeners.push(await listen<unknown>('display-config',async()=>{
+      try{
+        const cfg=await refresh()
+        if(isPanel){applyCardScope();return}
+        await refreshDisplays()
+        updateStudioTheme(cfg.theme)
+        if(active('todo'))void loadTodo(true).catch(report)
+      }catch(e){report(e)}
+    }))
     if(isPanel){
       // Only the panel owns page requests. Tauri listeners receive every
       // emitted event regardless of target, so also listening in the desktop
       // would forward the same action back and toggle the window closed.
-      listeners.push(await listen<string>('open-panel',e=>openAction(e.payload)))
+      listeners.push(await listen<{action?:string;monitor?:string|null}|string>('open-panel',e=>{
+      const payload=e.payload
+      if(typeof payload==='string')openAction(payload)
+      else openAction(payload?.action||'start',payload?.monitor??undefined)
+    }))
       document.getElementById('workshop')!.addEventListener('mousedown',drag)
       listeners.push(await listen('panel-closed',()=>{
         if(editing.value){studioClose=true;studioNext=undefined;leave(false)}
@@ -524,18 +635,20 @@ onMounted(async()=>{
       channel.postMessage({ready:true})
       return
     }
-    clock=window.setInterval(()=>now.value=new Date(),1000)
+    if(isCardsWindow)clock=window.setInterval(()=>now.value=new Date(),1000)
+    await refreshDisplays()
     const cfg=await refresh()
+    applyCardScope()
     initStudio(cfg.theme,value=>invoke('apply_theme',{theme:value}))
     await start(cfg.safe_mode)
-    if(!cfg.safe_mode)filesTimer=window.setInterval(()=>{
+    if(!cfg.safe_mode&&isBackgroundWindow)filesTimer=window.setInterval(()=>{
       if(mode.value!=='desktop'&&!document.hidden&&active('apps')&&cards.value.some(c=>c.apps.some(isFileKey)))void refreshFiles().catch(report)
     },6000)
-    listeners.push(await listen<string>('show-group',e=>{if(available()){selected.value=e.payload;openPage('windows')}}))
-    if(!cfg.safe_mode)await toggleKeys(keysEnabled.value).catch(report)
+    if(isBackgroundWindow)listeners.push(await listen<string>('show-group',e=>{if(available()){selected.value=e.payload;openPage('windows')}}))
+    if(!cfg.safe_mode&&isBackgroundWindow&&!monitorScope)await toggleKeys(keysEnabled.value).catch(report)
   }catch(e){report(e)}
 })
-onUnmounted(()=>{delete (window as any).xstarOpenWallpaperManager;window.removeEventListener('pointerdown',cardMenuOutside,true);window.removeEventListener('keydown',cardMenuKey,true);window.removeEventListener('blur',closeCardMenu);window.removeEventListener('resize',closeCardMenu);window.removeEventListener('contextmenu',openDesktopAddMenu);document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
+onUnmounted(()=>{delete (window as any).xstarOpenWallpaperManager;delete (window as any).xstarTransferCard;window.removeEventListener('pointerdown',cardMenuPointer,true);window.removeEventListener('keydown',cardMenuKey,true);window.removeEventListener('blur',closeCardMenu);window.removeEventListener('resize',closeCardMenu);window.removeEventListener('contextmenu',openDesktopAddMenu);document.getElementById('workshop')?.removeEventListener('mousedown',drag);channel.close();clearInterval(clock);clearInterval(filesTimer);cancelPress();stop?.();pomodoro.disconnect();listeners.forEach(stop=>stop())})
 function toggleLauncher(){
   if(!isPanel){requestPage('launcher','',true);return}
   if(editing.value){
@@ -562,9 +675,9 @@ async function showPage(target:Page,index=''){
   const wasOpen=dlg.open&&panelOpen.value
   panelOpen.value=true;page.value=target;group.value=index;error.value=''
   await nextTick()
-  if(!wasOpen){
+  if(!wasOpen||pendingMonitor.value!==undefined){
     await native.setTitle('XStar')
-    await present()
+    await presentPanelOnTarget()
   }
   // Presenting the native window can synchronously restore/focus the WebView
   // and close a dialog that was opened before the native call. Open it after
@@ -609,7 +722,7 @@ function renameMember(from:string,to:string){
  * ============================================================ */
 type CardKind='group'|'todo-list'|'todo-board'|'todo-calendar'|'monitor'|'ai'|'pomodoro'|'fnmusic'
 type CardTypeOption={id:CardKind;label:string;icon:Component;disabled:boolean;reason?:string;added?:boolean}
-type CardContextTarget={kind:'group'|'todo'|'plugin';id:string;title:string}
+type CardContextTarget={kind:'group'|'todo'|'plugin'|'clock';id:string;title:string}
 type CardMenuState={mode:'card';target:CardContextTarget}|{mode:'add'}
 const cardLabels:Record<CardKind,string>={group:'应用分组','todo-list':'待办列表','todo-board':'项目泳道','todo-calendar':'待办日历',monitor:'系统资源',ai:'AI 工作空间',pomodoro:'番茄时钟',fnmusic:'音乐'}
 const cardMenu=ref<CardMenuState|null>(null), cardMenuPoint=ref({left:0,top:0}), cardMenuEl=ref<HTMLElement>()
@@ -617,8 +730,8 @@ const cardTypeOptions=computed<CardTypeOption[]>(()=>{
   const todoOk=active('todo')
   const groupOk=active('apps'),groupFull=cards.value.length>=12
   const pluginCard=(id:'monitor'|'ai'|'pomodoro'|'fnmusic',label:string,icon:Component):CardTypeOption=>{
-    const usable=active(id),added=usable&&cardShown(id)
-    return {id,label,icon,disabled:!usable||added,reason:!usable?`${label}插件未启用`:added?'卡片已在桌面显示':undefined,added}
+    const usable=active(id),exists=usable&&!hiddenCards.value.includes(id),added=exists&&isCardVisible(id)
+    return {id,label,icon,disabled:!usable||exists,reason:!usable?`${label}插件未启用`:exists&&!added?`卡片在「${cardMonitorName(id)}」桌面`:exists?'卡片已在桌面显示':undefined,added}
   }
   return [
     {id:'group',label:'应用分组',icon:Layers,disabled:!groupOk||groupFull,reason:!groupOk?'请先启用应用分组插件':groupFull?'最多可创建 12 个分组':undefined},
@@ -644,6 +757,7 @@ function canShowCardMenu(){
 }
 function openCardContextAt(x:number,y:number,target:CardContextTarget){
   if(!canShowCardMenu())return
+  if(target.kind==='clock'&&!moveTargets.value.length)return
   void showCardMenu({mode:'card',target},x,y)
 }
 function openCardContext(e:MouseEvent,target:CardContextTarget){
@@ -656,7 +770,7 @@ function todoCardMenu(payload:{id:string;title:string;x:number;y:number}){
 function openDesktopAddMenu(e:MouseEvent){
   if(mode.value==='desktop'||!canShowCardMenu())return
   const el=e.target instanceof Element?e.target:null
-  if(!el||el.closest('section[data-card],.todo-widget,footer,.fallback,.desktop-files,.desktop-menu,.todo-desktop-root,.todo-app'))return
+  if(!el||el.closest('section[data-card],#clock,.todo-widget,footer,.fallback,.desktop-files,.desktop-menu,.todo-desktop-root,.todo-app'))return
   e.preventDefault();e.stopPropagation()
   void showCardMenu({mode:'add'},e.clientX,e.clientY)
 }
@@ -664,6 +778,10 @@ function cardMenuOutside(e:PointerEvent){
   if(!cardMenu.value)return
   if(cardMenuEl.value?.contains(e.target as Node))return
   closeCardMenu()
+}
+function cardMenuPointer(e:PointerEvent){
+  cardMenuOutside(e)
+  if(!isPanel)channel.postMessage({dismissCardMenu:true})
 }
 function cardMenuKey(e:KeyboardEvent){
   if(e.key==='Escape'&&cardMenu.value){e.preventDefault();e.stopPropagation();closeCardMenu()}
@@ -674,8 +792,12 @@ async function addGroupCard(){
   const names=new Set(cards.value.map(c=>c.name.trim().toLowerCase()))
   let name='新分组',index=1
   while(names.has(name.toLowerCase()))name=`新分组 ${++index}`
-  const saved=await saveLayout([...cards.value,{id:crypto.randomUUID(),name,apps:[]}],pins.value)
-  if(saved)toast(`已添加「${name}」卡片`)
+  const created={id:crypto.randomUUID(),name,apps:[]}
+  const saved=await saveLayout([...cards.value,created],pins.value)
+  if(saved){
+    await claimCard(`group-${created.id}`)
+    toast(`已添加「${name}」卡片`)
+  }
 }
 function addCardByType(kind:CardKind){
   const option=cardTypeOptions.value.find(item=>item.id===kind)
@@ -685,7 +807,9 @@ function addCardByType(kind:CardKind){
     void run(async()=>{
       await loadTodo()
       const type=kind==='todo-list'?'list':kind==='todo-board'?'board':'calendar'
-      addWidget(type)
+      const added=addWidget(type)
+      await saveTodo()
+      await claimCard(`todo:${added.id}`)
       toast(`已添加「${cardLabels[kind]}」卡片`)
     })
     return
@@ -693,6 +817,7 @@ function addCardByType(kind:CardKind){
   void run(async()=>{
     await invoke('set_card_hidden',{id:kind,hidden:false})
     hiddenCards.value=hiddenCards.value.filter(v=>v!==kind)
+    await claimCard(kind)
     channel.postMessage({refresh:true})
     toast(`已添加「${cardLabels[kind]}」卡片`)
   })
@@ -717,6 +842,35 @@ function removeMenuCard(){
     channel.postMessage({refresh:true})
     toast(`已移除「${title}」卡片`)
   })
+}
+function cardMoveSize(target:CardContextTarget,selector:string){
+  if(target.kind==='clock'){
+    const clock=document.querySelector('#clock')
+    const time=clock?.querySelector('time')?.getBoundingClientRect()
+    const date=clock?.querySelector('#date')
+    let dateRect:DOMRect|undefined
+    if(date){
+      const range=document.createRange();range.selectNodeContents(date);dateRect=range.getBoundingClientRect()
+    }
+    const width=Math.max(time?.width||0,dateRect?.width||0)
+    const height=time&&dateRect?dateRect.bottom-time.top:Math.max(time?.height||0,dateRect?.height||0)
+    if(width>0&&height>0)return {width:Math.min(innerWidth,Math.ceil(width)+32),height:Math.min(innerHeight,Math.ceil(height)+12)}
+  }
+  const rect=document.querySelector(selector)?.getBoundingClientRect()
+  return {width:Math.max(40,rect?.width||280),height:Math.max(40,rect?.height||180)}
+}
+async function moveMenuCard(targetKey:string){
+  const menu=cardMenu.value
+  if(!menu||menu.mode!=='card')return
+  const target=menu.target
+  closeCardMenu()
+  const isTodo=target.kind==='todo'
+  const cardId=isTodo?`todo:${target.id}`:target.kind==='group'?`group-${target.id}`:target.id
+  const frameCard=isTodo?null:cardId
+  const selector=isTodo?`.todo-widget[data-widget-card="${target.id}"]`:`[data-card="${frameCard}"]`
+  const {width,height}=cardMoveSize(target,selector)
+  const result=await transferCard({cardId,frameCard,grabX:width/2,grabY:height/2,width,height,slotHeight:height,target:targetKey,sourceScale:devicePixelRatio||1})
+  if(result?.moved)toast(`已移动到「${displayMonitors.value.find(m=>m.key===targetKey)?.name||'另一桌面'}」`)
 }
 function changePlugin(p:Plugin,remove=false){
   if(remove&&!confirm(`卸载「${p.name}」并清除该插件的设置？`))return
@@ -749,34 +903,42 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
 
 <template>
   <template v-if="!isPanel||editing">
-  <DesktopFiles v-if="!isPanel&&mode==='desktop'" :cards="active('apps')?cards:[]" :show-items="desktopItemsVisible" :card-types="cardTypeOptions" @add="addToCard" @rename="renameMember" @add-card="addCardType" :quiet="quiet" @toggle-quiet="quiet=!quiet" @toggle-items="toggleDesktopItems" @organize="organize" @settings="openPage('settings')" @studio="openStudio" @hide="hideDesktop" @error="report"/>
+  <template v-if="showBackgroundLayer">
+  <DesktopFiles v-if="!isPanel&&isBackgroundWindow&&mode==='desktop'" :cards="active('apps')?cards:[]" :show-items="desktopItemsVisible" :card-types="cardTypeOptions" @add="addToCard" @rename="renameMember" @add-card="addCardType" :quiet="quiet" @toggle-quiet="quiet=!quiet" @toggle-items="toggleDesktopItems" @organize="organize" @settings="openPage('settings')" @studio="openStudio" @hide="hideDesktop" @error="report"/>
+  </template>
+  <template v-if="showCardLayer">
   <TodoDesktop v-if="!isPanel&&active('todo')" :quiet="quiet" @open-page="index=>requestPage('todo',index)" @card-menu="todoCardMenu"/>
   <main :class="{quiet}">
-    <div id="clock"><template v-if="active('clock')">
+    <div id="clock" data-card="clock" @contextmenu.prevent.stop="openCardContext($event,{kind:'clock',id:'clock',title:'时钟'})"><template v-if="active('clock')&&isCardVisible('clock')">
       <time>{{now.toTimeString().slice(0,5)}}</time>
       <div id="date">{{now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'}).replace('星期','   星期')}}</div>
     </template></div>
     <div class="left"><template v-if="active('apps')">
-      <template v-for="card in cards" :key="card.id">
-      <section :data-card="'group-'+card.id" :data-title="card.name" @contextmenu.prevent.stop="openCardContext($event,{kind:'group',id:card.id,title:card.name})">
+      <template v-for="card in visibleCards" :key="card.id">
+      <section :data-card="'group-'+card.id" :data-title="card.name" class="desk-card-scale" @contextmenu.prevent.stop="openCardContext($event,{kind:'group',id:card.id,title:card.name})">
+        <div class="card-fill">
         <h3><Layers/><span :title="card.name">{{card.name}}</span><button :aria-label="'管理'+card.name" @click="openPage('group',card.id)"><Ellipsis/></button></h3>
         <div class="grid group-apps">
           <button v-for="a in card.apps" :key="a" :title="programName(a)" @click="launch(a)"><ProgramIcon :id="a"/><span>{{programName(a)}}</span></button>
           <button v-if="!card.apps.length" class="empty-card-add" @click="openPage('group',card.id)"><Plus/>添加项目</button>
         </div>
         <button class="card-grip" aria-label="调整分组大小" title="拖动调整大小，或按方向键调整"></button>
+        </div>
       </section>
       <i aria-hidden="true" class="card-space"></i>
       </template>
     </template></div>
     <div class="right">
-      <section v-if="cardShown('monitor')" data-card="monitor" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'monitor',title:'系统资源'})">
+      <section v-if="cardShown('monitor')" data-card="monitor" class="desk-card-scale" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'monitor',title:'系统资源'})">
+        <div class="card-fill">
         <h3><Activity/>系统资源<button aria-label="资源详情" @click="openPage('metrics')"><Ellipsis/></button></h3>
         <div class="card-body"><MonitorCard :snapshot="monitorSnapshot" :history="monitorHistory" :config="monitorCard"/></div>
         <button class="card-grip" aria-label="调整系统资源卡片大小"></button>
+        </div>
       </section>
       <i v-if="cardShown('monitor')" aria-hidden="true" class="card-space"></i>
-      <section v-if="cardShown('ai')" data-card="ai" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'ai',title:'AI 工作空间'})">
+      <section v-if="cardShown('ai')" data-card="ai" class="desk-card-scale" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'ai',title:'AI 工作空间'})">
+        <div class="card-fill">
         <h3><Sparkles/>AI 工作空间<button aria-label="新建会话" @click="openPage('ai')"><Plus/></button></h3>
         <div class="card-body"><button v-for="[path,id] in sessions" :key="path+id" class="session" :title="path" @click="project=path;tool=id;openPage('ai')">
           <span :class="['tool',id==='codex'?'t1':'t0']"><component :is="id==='codex'?Hexagon:SquareTerminal"/></span>
@@ -785,6 +947,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
         <p v-if="!sessions.length" class="empty-sessions">暂无最近会话</p>
         <button class="new" @click="openPage('ai')"><Plus/>新建会话</button></div>
         <button class="card-grip" aria-label="调整 AI 卡片大小"></button>
+        </div>
       </section>
       <i v-if="cardShown('ai')" aria-hidden="true" class="card-space"></i>
        <PomodoroDesktop v-if="cardShown('pomodoro')" :quiet="quiet" @open-page="openPage('pomodoro')" @contextmenu.prevent.stop="openCardContext($event,{kind:'plugin',id:'pomodoro',title:'番茄时钟'})"/>
@@ -793,6 +956,8 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
        <i v-if="cardShown('fnmusic')" aria-hidden="true" class="card-space"></i>
     </div>
   </main>
+  </template>
+  <template v-if="showBackgroundLayer">
    <footer v-if="active('dock')&&!barEnabled&&!desktopDockWindow" aria-label="Dock" @pointerdown="beginPress" @pointerup="cancelPress" @pointercancel="cancelPress" @pointerleave="cancelPress" @pointermove="movePress" @click.capture="consumePress" @contextmenu.prevent="menu()" @mouseenter="focusDock">
     <template v-for="slot in footerLogoSlots" :key="slot.id">
      <button v-if="slot.kind==='launcher'" data-action="launcher" class="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @pointerdown="startDockDrag" @click="toggleLauncher" v-html="brand"></button>
@@ -815,6 +980,7 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     </template>
   </footer>
    <button v-else-if="!barEnabled&&!desktopDockWindow" class="fallback" data-action="launcher" aria-label="应用启动台" title="打开或关闭开始窗口" @click="toggleLauncher" v-html="brand"></button>
+  </template>
   </template>
   <Teleport v-if="isPanel" to="body">
     <dialog ref="modal" class="app-shell" :class="{'sidebar-collapsed':sidebarCollapsed}" :style="{'--shell-sidebar-width':sidebarWidth+'px'}" :data-page="page" aria-label="XStar" @close="closed" @cancel="cancelPage" @mousedown="drag">
@@ -890,7 +1056,11 @@ function consumePress(e:MouseEvent){if(held&&e.detail){held=false;e.preventDefau
     <div v-if="cardMenu" ref="cardMenuEl" class="desktop-menu desktop-card-menu" :class="{'card-menu-add':cardMenu.mode==='add'}" role="menu" :aria-label="cardMenu.mode==='card'?'卡片操作':'添加卡片'" :style="{left:cardMenuPoint.left+'px',top:cardMenuPoint.top+'px'}" @click="closeCardMenu" @contextmenu.prevent>
       <template v-if="cardMenu.mode==='card'">
         <div class="card-menu-head"><span>卡片</span><b :title="cardMenu.target.title">{{cardMenu.target.title}}</b></div>
-        <button type="button" role="menuitem" @click.stop="removeMenuCard"><Trash2/><span>移除卡片</span></button>
+        <button v-if="cardMenu.target.kind!=='clock'" type="button" role="menuitem" @click.stop="removeMenuCard"><Trash2/><span>移除卡片</span></button>
+        <template v-if="moveTargets.length">
+          <div class="card-menu-head"><b>移动到桌面</b></div>
+          <button v-for="m in moveTargets" :key="m.key" type="button" role="menuitem" @click.stop="moveMenuCard(m.key)"><Monitor/><span>{{m.name||m.key}}<small v-if="m.primary">主屏</small></span></button>
+        </template>
       </template>
       <template v-else>
         <div class="card-menu-head"><b>添加卡片</b></div>

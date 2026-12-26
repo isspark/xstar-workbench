@@ -10,10 +10,10 @@ function pixelRatio(){return Math.max(0.5,Math.min(4,window.devicePixelRatio||1)
 
 export function usePageWindow(){
   let serial=0
-  async function present(){
+  async function present(monitor?:string){
     const request=++serial
     if(request!==serial)return
-    await invoke('present_panel',{bounds:[-2147483648,-2147483648,...frame],scale:pixelRatio()})
+    await invoke('present_panel',{bounds:[-2147483648,-2147483648,...frame],scale:pixelRatio(),monitor:monitor||null})
   }
   return {present}
 }

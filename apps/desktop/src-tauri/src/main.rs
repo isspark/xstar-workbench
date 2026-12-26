@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions),windows_subsystem="windows")]
  mod store;
+mod displays;
+#[cfg(debug_assertions)]
+mod test_bridge;
 mod desktop;
 mod desktop_files;
 mod tasks;
@@ -30,7 +33,20 @@ mod monitor;
 // HardwareMediaKeyHandling is disabled because Windows' system media controls
 // integration was delivering a pause action right after playback started,
 // which made the desktop music card pause itself.
-pub const BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,HardwareMediaKeyHandling";
+pub fn browser_args() -> &'static str {
+    static ARGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ARGS.get_or_init(|| {
+        let base = String::from("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,HardwareMediaKeyHandling");
+        #[cfg(debug_assertions)]
+        if let Ok(extra) = std::env::var("XSTAR_WEBVIEW_ARGS") {
+            let extra = extra.trim();
+            if !extra.is_empty() {
+                return format!("{base} {extra}");
+            }
+        }
+        base
+    })
+}
 use std::{path::PathBuf,process::Command,sync::Mutex,time::Duration};
  use serde::{Deserialize,Serialize};
  use serde_json::Value;
@@ -214,13 +230,19 @@ fn import_todo_file(app:tauri::AppHandle)->R<Option<String>>{
  {let _=app;Err("当前平台不支持文件对话框".into())}
 }
 #[tauri::command]
-fn set_card_hidden(host:State<'_,Host>,id:String,hidden:bool)->R{
+fn set_card_hidden(app:tauri::AppHandle,host:State<'_,Host>,id:String,hidden:bool)->R{
  if !matches!(id.as_str(),"monitor"|"ai"|"pomodoro"|"fnmusic"){return Err("未知桌面卡片".into())}
- let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
- let mut n=s.cfg.clone();
- n.hidden_cards.retain(|v|v!=&id);
- if hidden{n.hidden_cards.push(id)}
- s.commit(n,None)
+ let emitted;
+ {
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  let mut n=s.cfg.clone();
+  n.hidden_cards.retain(|v|v!=&id);
+  if hidden{n.hidden_cards.push(id.clone());n.card_monitors.remove(&id);}
+  emitted=n.displays.clone();
+  s.commit(n,None)?;
+ }
+ let _=app.emit("display-config",emitted);
+ Ok(())
 }
 #[tauri::command]
 fn set_hidden(app:tauri::AppHandle,host:State<'_,Host>,id:String,hidden:bool)->R{
@@ -241,11 +263,124 @@ fn save_layout(app:tauri::AppHandle,host:State<'_,Host>,pins:Vec<String>,cards:V
   if s.cfg.cards.as_deref().unwrap_or_default()!=previous || s.cfg.pins!=previous_pins{return Err("布局刚刚发生变化，已刷新，请重试".into())}
  let mut n=s.cfg.clone();
  if n.active("dock"){n.pins=pins;n.validate_pins()?}
- if n.active("apps"){store::validate_cards(&cards)?;n.cards=Some(cards)}
+ if n.active("apps"){
+  store::validate_cards(&cards)?;
+  let ids:std::collections::HashSet<String>=cards.iter().map(|c|format!("group-{}",c.id)).collect();
+  n.card_monitors.retain(|key,_|!key.starts_with("group-")||ids.contains(key));
+  n.cards=Some(cards)
+ }
  s.commit(n,None)?;
  let pins=s.cfg.pins.clone();drop(s);
  let _=app.emit("bar-pins",pins);
  Ok(())
+}
+fn valid_card_key(value:&str)->bool{
+ !value.is_empty()&&value.len()<=128&&value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b':'))
+}
+fn valid_frame_card(value:&str)->bool{
+ !value.is_empty()&&value.len()<=60&&value.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
+}
+#[tauri::command]
+fn set_card_monitor(app:tauri::AppHandle,host:State<'_,Host>,card_id:String,monitor:String)->R{
+ if !valid_card_key(&card_id){return Err("卡片标识无效".into())}
+ if displays::find(&app,&monitor).is_none(){return Err("目标显示器不存在".into())}
+ let emitted;
+ let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+ let mut n=s.cfg.clone();
+ n.card_monitors.insert(card_id,monitor);
+ emitted=n.displays.clone();
+ s.commit(n,None)?;
+ drop(s);
+ let _=app.emit("display-config",emitted);
+ Ok(())
+}
+#[derive(Serialize)]
+struct MoveCardResult{moved:bool,target:Option<String>,x:Option<f64>,y:Option<f64>}
+#[tauri::command]
+fn move_card_to_monitor(app:tauri::AppHandle,window:tauri::WebviewWindow,host:State<'_,Host>,card_id:String,frame_card:Option<String>,grab_x:f64,grab_y:f64,width:f64,height:f64,slot_height:Option<f64>,target:Option<String>,layout:Option<u32>,source_scale:Option<f64>)->R<MoveCardResult>{
+ if !valid_card_key(&card_id){return Err("卡片标识无效".into())}
+ if !width.is_finite()||!height.is_finite()||width<40.0||height<40.0{return Err("卡片尺寸无效".into())}
+ if !grab_x.is_finite()||!grab_y.is_finite(){return Err("卡片位置无效".into())}
+ if let Some(card)=frame_card.as_deref(){if !valid_frame_card(card){return Err("卡片标识无效".into())}}
+ if let Some(value)=layout{if value>4{return Err("布局无效".into())}}
+ let source=displays::monitor_for_label(&app,window.label()).or_else(||displays::monitor_for_window(&window)).ok_or("未找到卡片所在显示器")?;
+ let (target,explicit)=match target.as_deref().filter(|v|!v.is_empty()){
+  Some(key)=>{
+   let monitor=displays::find(&app,key).ok_or("目标显示器不存在")?;
+   (monitor,true)
+  }
+  None=>{
+   let Some(monitor)=displays::cursor_monitor(&app) else{return Ok(MoveCardResult{moved:false,target:None,x:None,y:None})};
+   (monitor,false)
+  }
+ };
+ if target.key==source.key{return Ok(MoveCardResult{moved:false,target:None,x:None,y:None})}
+ if !displays::desktop_enabled(&app,&target){
+  if explicit{return Err("目标桌面未启用".into())}
+  return Ok(MoveCardResult{moved:false,target:None,x:None,y:None})
+ }
+ let target_scale=target.scale.max(0.5);
+ let source_scale=source_scale.filter(|v|v.is_finite()&&(0.5..=4.0).contains(v)).unwrap_or_else(||source.scale.max(0.5));
+ let tw=(target.work_w as f64/target_scale).max(1.0);
+ let th=(target.work_h as f64/target_scale).max(1.0);
+ let w=width.min(tw);
+ let h=height.min(th);
+ let (mut x,mut y)=if explicit{
+  ((tw-w)/2.0,(th-h)/2.0)
+ }else{
+  let (cx,cy)=displays::cursor_position().ok_or("无法读取鼠标位置")?;
+  let left=cx as f64-grab_x*source_scale;
+  let top=cy as f64-grab_y*source_scale;
+  ((left-target.work_x as f64)/target_scale,(top-target.work_y as f64)/target_scale)
+ };
+ x=x.clamp(0.0,(tw-w).max(0.0));
+ y=y.clamp(0.0,(th-h).max(0.0));
+ let mut todo_saved=false;
+ let emitted;
+ {
+  let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+  if s.safe{return Err("安全模式下无法移动卡片".into())}
+  let mut n=s.cfg.clone();
+  n.card_monitors.insert(card_id.clone(),target.key.clone());
+  if let Some(card)=frame_card.as_deref(){
+   let layout=layout.unwrap_or_else(||n.theme.get("layout").and_then(Value::as_u64).unwrap_or(0).min(4) as u32);
+   let theme=n.theme.as_object_mut().ok_or("主题配置无效")?;
+   let frames=theme.entry("frames".to_string()).or_insert_with(||serde_json::json!({}));
+   if !frames.is_object(){*frames=serde_json::json!({})}
+   let source_scope=if source.primary{String::new()}else{format!("@{}",source.key)};
+   let target_scope=if target.primary{String::new()}else{format!("@{}",target.key)};
+   if let Some(map)=frames.as_object_mut(){
+    map.remove(&format!("{layout}{source_scope}:{card}"));
+    if source.primary{map.remove(&format!("{layout}:{card}"));}
+    let left=if tw>w{(x*100.0/(tw-w)).clamp(0.0,100.0)}else{0.0};
+    let top=if th>h{(y*100.0/(th-h)).clamp(0.0,100.0)}else{0.0};
+    let slot=slot_height.filter(|v|v.is_finite()&&*v>0.0).unwrap_or(h).max(0.0);
+    map.insert(format!("{layout}{target_scope}:{card}"),serde_json::json!([left,top,w,h,slot]));
+   }
+  }else if let Some(todo_id)=card_id.strip_prefix("todo:"){
+   if let Ok(Some(mut value))=s.load_todo(){
+    let mut changed=false;
+    if let Some(widgets)=value.get_mut("widgets").and_then(Value::as_array_mut){
+     for widget in widgets{
+      if widget.get("id").and_then(Value::as_str)==Some(todo_id){
+       if let Some(obj)=widget.as_object_mut(){
+        obj.insert("x".into(),serde_json::json!(x.round() as i64));
+        obj.insert("y".into(),serde_json::json!(y.round() as i64));
+        changed=true;
+       }
+       break;
+      }
+     }
+    }
+    if changed{s.save_todo(&value)?;todo_saved=true}
+   }
+  }
+  emitted=n.displays.clone();
+  s.commit(n,None)?;
+ }
+ let _=todo_saved;
+ let _=app.emit("display-config",emitted);
+ Ok(MoveCardResult{moved:true,target:Some(target.key),x:Some(x),y:Some(y)})
 }
  #[tauri::command]
 fn add_project(host:State<'_,Host>,path:String)->R{
@@ -317,13 +452,11 @@ fn set_dock_offset(host:State<'_,Host>,offset:f64)->R{
 fn set_dock_always_on_top(app:tauri::AppHandle,host:State<'_,Host>,enabled:bool)->R{
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
   let mut n=s.cfg.clone();n.dock_always_on_top=enabled;s.commit(n,None)?;drop(s);
-  if let Some(window)=app.get_webview_window("dock"){
-    // Only update the taskbar that is actually on screen; changing the
-    // setting must never resurrect a closed XStar taskbar window.
-    if window.is_visible().unwrap_or(false){bar::apply_topmost(&window,enabled)?;}
+  for (_, window) in bar::bar_windows(&app) {
+    if window.is_visible().unwrap_or(false) { bar::apply_topmost(&window, enabled)?; }
   }
-  if let Some(window)=app.get_webview_window("desktop-dock"){
-    if window.is_visible().unwrap_or(false){bar::apply_dock_topmost(&window,enabled)?;}
+  for (_, window) in bar::desktop_dock_windows(&app) {
+    if window.is_visible().unwrap_or(false) { bar::apply_dock_topmost(&window, enabled)?; }
   }
   show_desktop::refresh(&app);
   Ok(())
@@ -416,19 +549,86 @@ fn shutdown_status(host:State<'_,Host>)->R<Option<PowerStatus>>{
 }
 
 #[tauri::command]
-fn set_dock_position(host:State<'_,Host>,edge:u8,offset:f64,x:Option<i32>,y:Option<i32>)->R{
-  if edge>3||!offset.is_finite()||!(4.0..=96.0).contains(&offset){return Err("Dock 位置无效".into())}
+fn set_dock_position(app:tauri::AppHandle,window:tauri::WebviewWindow,host:State<'_,Host>,edge:u8,offset:f64,x:Option<i32>,y:Option<i32>)->R{
+  let anchor=store::DockAnchor{edge,offset};anchor.validate()?;
+  let key=displays::monitor_key_for_label(&app,window.label()).ok_or("未找到 Dock 显示器")?;
+  let primary=window.label()=="desktop-dock";
   let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;let mut n=s.cfg.clone();
-  let theme=n.theme.as_object_mut().ok_or("主题配置无效")?;theme.insert("dock".into(),serde_json::json!(edge));theme.insert("dockOffset".into(),serde_json::json!(offset));
-  if let (Some(x),Some(y))=(x,y){theme.insert("dockX".into(),serde_json::json!(x));theme.insert("dockY".into(),serde_json::json!(y));}
+  if primary {
+    let theme=n.theme.as_object_mut().ok_or("主题配置无效")?;
+    let direction=theme.get("dockDirection").and_then(Value::as_f64).unwrap_or(0.).round() as i64;
+    let old_dock=theme.get("dock").and_then(Value::as_f64).unwrap_or(0.).round() as i64;
+    let vertical=direction==2||(direction==0&&old_dock>=2);
+    theme.insert("dock".into(),serde_json::json!(edge));theme.insert("dockOffset".into(),serde_json::json!(offset));
+    if let (Some(x),Some(y))=(x,y){
+      theme.insert("dockX".into(),serde_json::json!(x));theme.insert("dockY".into(),serde_json::json!(y));
+      // Free-dragging the primary Dock must not rotate it: theme.dock is the
+      // nearest edge (used for popup direction), while orientation otherwise
+      // falls back to dock>=2 and flips after restart when dragged sideways.
+      if direction==0{theme.insert("dockDirection".into(),serde_json::json!(if vertical{2}else{1}));}
+    }
+    else{theme.remove("dockX");theme.remove("dockY");}
+  }
+  n.dock_anchors.insert(key,anchor);
   s.commit(n,None)
 }
+#[derive(Serialize)]
+struct DisplayPayload{monitors:Vec<displays::MonitorInfo>,config:store::DisplayConfig}
 #[tauri::command]
-fn sync_desktop_dock(app:tauri::AppHandle)->R<bool>{bar::sync_desktop_dock(&app)}
+fn display_list(app:tauri::AppHandle)->R<DisplayPayload>{
+  Ok(DisplayPayload{monitors:displays::list(&app),config:displays::config(&app)})
+}
 #[tauri::command]
-fn resize_desktop_dock(app:tauri::AppHandle,width:u32,height:u32,place:Option<bool>,scale:Option<f64>)->R<bool>{bar::resize_desktop_dock(&app,width,height,place.unwrap_or(false),scale)}
+async fn set_display_config(app:tauri::AppHandle,host:State<'_,Host>,config:store::DisplayConfig)->R<store::DisplayConfig>{
+  config.validate()?;
+  {
+    let mut s=host.0.lock().map_err(|_|"状态锁定失败")?;
+    let mut n=s.cfg.clone();
+    let was_source=n.displays.notifications==store::NotifyScope::Source;
+    if config.notifications==store::NotifyScope::Source && !was_source {
+      // Entering source-follow mode unpins and forgets manually dragged
+      // positions, including legacy theme fields, so the Dock follows the
+      // cursor again after switching primary-only -> follow source.
+      n.notification_free_monitor=None;
+      for anchor in n.notification_anchors.values_mut(){anchor.free=None;}
+      if let Some(theme)=n.theme.as_object_mut(){theme.remove("trayDockX");theme.remove("trayDockY");}
+    } else if config.notifications!=store::NotifyScope::Source && was_source {
+      n.notification_free_monitor=None;
+    }
+    n.displays=config.clone();s.commit(n,None)?;
+  }
+  // Creating/destroying WebView windows must run off the UI event-loop thread;
+  // doing that from a synchronous command deadlocks the IPC handler.
+  tauri::async_runtime::spawn_blocking(move || -> R<store::DisplayConfig> {
+    crate::notification_panel::hide(&app);
+    crate::dock_popup::hide(&app);
+    displays::reconcile(&app)?;
+    show_desktop::refresh(&app);
+    let _=app.emit("display-config",&config);
+    Ok(config)
+  }).await.map_err(|e|e.to_string())?
+}
+
+#[derive(Serialize)]
+struct DesktopDockArea { x: i32, y: i32, width: i32, height: i32 }
 #[tauri::command]
-fn move_desktop_dock(app:tauri::AppHandle,x:i32,y:i32)->R<bool>{bar::move_desktop_dock(&app,x,y)}
+fn desktop_dock_area(app:tauri::AppHandle,window:tauri::WebviewWindow)->R<DesktopDockArea>{
+  let monitor=displays::monitor_for_label(&app,window.label())
+    .or_else(||displays::monitor_for_window(&window))
+    .ok_or("no monitor")?;
+  Ok(DesktopDockArea{x:monitor.work_x,y:monitor.work_y,width:monitor.work_w,height:monitor.work_h})
+}
+#[tauri::command]
+fn desktop_dock_visible()->bool{bar::dock_visible()}
+#[tauri::command]
+async fn sync_desktop_dock(app:tauri::AppHandle)->R<bool>{
+  tauri::async_runtime::spawn_blocking(move || bar::sync_desktop_dock(&app))
+    .await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn resize_desktop_dock(app:tauri::AppHandle,window:tauri::WebviewWindow,width:u32,height:u32,place:Option<bool>,scale:Option<f64>)->R<bool>{bar::resize_desktop_dock(&app,window,width,height,place.unwrap_or(false),scale)}
+#[tauri::command]
+fn move_desktop_dock(app:tauri::AppHandle,window:tauri::WebviewWindow,x:i32,y:i32)->R<bool>{bar::move_desktop_dock(&app,window,x,y)}
 fn main(){
  #[cfg(windows)]
  if native_taskbar::run_guard(){return;}
@@ -455,7 +655,11 @@ fn main(){
    toast::prepare(app.handle());
    if let Err(e)=notification_dock::prepare(app.handle()){eprintln!("notification dock: {e}");}
   }
-      desktop::setup(app.handle(),is_safe)?;bar::prepare_desktop_dock(app.handle())?;show_desktop::start(app.handle().clone());bar::start_dock_guard(app.handle().clone());desktop::restore(app.handle(),false)?;
+      desktop::setup(app.handle(),is_safe)?;bar::prepare_desktop_dock(app.handle())?;show_desktop::start(app.handle().clone());bar::start_dock_guard(app.handle().clone());displays::reconcile(app.handle())?;desktop::restore(app.handle(),false)?;
+  #[cfg(debug_assertions)]
+  if let Some(port)=std::env::var("XSTAR_TEST_PORT").ok().and_then(|value|value.parse::<u16>().ok()) {
+   test_bridge::start(app.handle().clone(),port);
+  }
   native_taskbar::start(app.handle().clone());
  power::disable_process_tree_power_throttling();
  std::thread::spawn(move || loop {
@@ -472,20 +676,19 @@ fn main(){
   loop {
    std::thread::sleep(Duration::from_secs(1));
     if EXITING.load(std::sync::atomic::Ordering::Relaxed){break;}
-    let Some(w)=apph.get_webview_window("main") else {break};
+    let _=displays::reconcile_if_changed(&apph);
     bar::maintain(&apph);
-   if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(true) {continue}
-   let _=desktop::fit(&w);
-  }
- });
+    desktop::ensure_layer_order(&apph);
+   }
+  });
 Ok(())})
-    .invoke_handler(tauri::generate_handler![get_plugins,get_config,set_plugin,set_card_hidden,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,todo_sync::todo_sync_get_config,todo_sync::todo_sync_save_config,todo_sync::todo_sync_test_connection,todo_sync::todo_sync_run,todo_sync::todo_sync_upload,todo_sync::todo_sync_download,todo_sync::todo_sync_mark_synced,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,monitor::monitor_subscribe,monitor::monitor_unsubscribe,monitor::monitor_sensor_status,monitor::install_temperature_sensor,monitor::set_monitor_interval,monitor::set_monitor_card_item,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
+    .invoke_handler(tauri::generate_handler![display_list,set_display_config,set_card_monitor,move_card_to_monitor,desktop_dock_area,desktop_dock_visible,get_plugins,get_config,set_plugin,set_card_hidden,set_hidden,save_layout,add_project,get_todo_state,save_todo_state,export_todo_file,import_todo_file,todo_sync::todo_sync_get_config,todo_sync::todo_sync_save_config,todo_sync::todo_sync_test_connection,todo_sync::todo_sync_run,todo_sync::todo_sync_upload,todo_sync::todo_sync_download,todo_sync::todo_sync_mark_synced,get_pomodoro_state,pomodoro_action,pomodoro_set_settings,monitor::monitor_subscribe,monitor::monitor_unsubscribe,monitor::monitor_sensor_status,monitor::install_temperature_sensor,monitor::set_monitor_interval,monitor::set_monitor_card_item,launch_app,launch_ai,apply_theme,exit_safe_mode,set_dock_offset,set_dock_position,set_dock_always_on_top,set_win_d_xstar_desktop,set_hide_native_taskbar,sync_desktop_dock,resize_desktop_dock,move_desktop_dock,bar::begin_desktop_dock_drag,bar::open_dock_tray,bar::hide_dock_tray,desktop::desktop_surface,desktop::hide_desktop,desktop::hide_surface,desktop::login_start,tasks::dock_windows,tasks::running_apps,tasks::dock_icon,tasks::activate_window,tasks::toggle_window,tasks::activate_running_app,
      dock::dock_menu,dock::dock_close,dock::open_task_manager,dock::dock_executable,dock::dock_portables,desktop::present_panel,desktop::dock_focus,desktop_files::desktop_entries,desktop_files::desktop_open,desktop_files::desktop_icons,
     file_actions::desktop_edit,launcher::programs,launcher::program_open,launcher::program_icons,
      power_action,schedule_shutdown,schedule_restart,cancel_shutdown,shutdown_status,bar::bar_mode,bar::bar_action,bar::thumbnail,bar::hotkeys,bar::show_group,bar::tray_items,bar::tray_activate,
-  tray::tray_snapshot,tray::tray_click,tray::tray_set_pin,tray::tray_reorder_pinned,tray::tray_native_popup,
+  tray::tray_snapshot,tray::tray_click,tray::tray_set_pin,tray::tray_reorder_pinned,tray::tray_reorder,tray::tray_native_popup,
   notify::notification_snapshot,notify::notification_hide,notify::notification_click,notify::notification_dismiss,notify::notification_clear,notify::notification_set_dnd,notify::notification_set_toast,notify::toast_status,notify::toast_request_access,notify::notification_dock_state,
-  notification_dock::notification_dock_resize,notification_dock::notification_dock_area,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,
+  notification_dock::notification_dock_resize,notification_dock::notification_dock_area,notification_dock::notification_dock_anchor_state,notification_dock::notification_dock_set_anchor,notification_dock::notification_dock_open,notification_dock::notification_dock_enabled,notification_dock::notification_dock_set_enabled,notification_dock::notification_dock_set_order,
   dock_popup::dock_popup_show,dock_popup::dock_popup_state,dock_popup::dock_popup_hide,dock_popup::dock_popup_hold,dock_popup::dock_popup_layout,
   notification_panel::notification_panel_show,notification_panel::notification_panel_anchor,notification_panel::notification_panel_hide,notification_panel::notification_panel_layout,
   fnmusic::fnmusic_get_config,fnmusic::fnmusic_library,fnmusic::fnmusic_save_config,fnmusic::fnmusic_test_connection,fnmusic::fnmusic_sync_library,fnmusic::fnmusic_lyrics,fnmusic::fnmusic_stream_url,

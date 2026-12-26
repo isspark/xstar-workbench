@@ -25,6 +25,8 @@ const theme=ref<DockTheme>({})
 const hoveredTrayId=ref('')
 const popupHeld=ref(false)
 const alertingTrayIds=ref<Set<string>>(new Set())
+const reorderKey=ref('')
+const reorderGhost=ref<{item:TrayIcon;x:number;y:number}|undefined>()
 const native=getCurrentWindow()
 const channel=new BroadcastChannel('xstar-pages')
 const stops:UnlistenFn[]=[]
@@ -34,6 +36,10 @@ let trayHoverShow=0,trayHideTimer=0,popupShown=false,popupSeq=0,popupTrayId=''
 let popupNode:HTMLElement|null=null
 let nativeTrayId=''
 let nativePopupSeq=0
+let suppressClick=false
+type PanelTrayReorder={pointerId:number;id:string;node:HTMLElement;cleanup:()=>void}
+let reorderState:PanelTrayReorder|undefined
+let trayRefreshPending=false
 
 function pixelRatio(){return Math.max(0.5,Math.min(4,window.devicePixelRatio||1))}
 const accent=computed(()=>/^#[0-9a-f]{6}$/i.test(theme.value.trayDockColor||'')?theme.value.trayDockColor!:'#b9a8ff')
@@ -222,9 +228,16 @@ function refreshTrayPopup(){
   void showTrayPopup(item,popupNode)
 }
 
+function flushTrayRefresh(){
+  if(!trayRefreshPending)return
+  trayRefreshPending=false
+  void refreshTray()
+}
 async function refreshTray(){
+  if(reorderState){trayRefreshPending=true;return}
   try{
     const list=await invoke<TrayIcon[]>('tray_snapshot')
+    if(reorderState){trayRefreshPending=true;return}
     tray.value=list;trayActive.value=true
     markAlerting(list)
   }catch{/* Host disabled: keep last list. */}
@@ -234,9 +247,67 @@ function scheduleTrayRefresh(){
   trayTimer=window.setTimeout(()=>{void refreshTray()},60)
 }
 async function clickTray(item:TrayIcon,button:'left'|'right'){
+  if(suppressClick)return
   clearAlerting(item.id)
   hoveredTrayId.value='';hideTrayPopup(true)
   try{await invoke('tray_click',{id:item.id,button})}catch(e){report(e)}
+}
+function beginPanelTrayReorder(e:PointerEvent,item:TrayIcon){
+  if(e.button!==0||!e.isPrimary||reorderState)return
+  e.stopPropagation()
+  const node=e.currentTarget as HTMLElement
+  const startX=e.clientX,startY=e.clientY
+  let moved=false
+  const cleanup=()=>{
+    window.removeEventListener('pointermove',move,true)
+    window.removeEventListener('pointerup',end,true)
+    window.removeEventListener('pointercancel',end,true)
+  }
+  const state:PanelTrayReorder={pointerId:e.pointerId,id:item.id,node,cleanup}
+  const move=(event:PointerEvent)=>{
+    if(event.pointerId!==state.pointerId)return
+    if(!moved&&Math.hypot(event.clientX-startX,event.clientY-startY)<7)return
+    if(!moved){
+      moved=true
+      reorderKey.value=item.id
+      hoveredTrayId.value='';hideTrayPopup(true)
+    }
+    reorderGhost.value={item,x:event.clientX,y:event.clientY}
+    const tile=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>('.np-tray-tile')
+    const targetId=tile?.querySelector<HTMLElement>('.np-tray-main')?.dataset.trayId
+    if(targetId&&targetId!==item.id){
+      const rows=orderedTray.value
+      const target=rows.find(row=>row.id===targetId)
+      if(target&&target.pinned===item.pinned){
+        const list=[...rows]
+        const from=list.findIndex(row=>row.id===item.id)
+        const to=list.findIndex(row=>row.id===targetId)
+        if(from>=0&&to>=0&&from!==to){
+          const [row]=list.splice(from,1)
+          list.splice(to,0,row)
+          tray.value=list
+        }
+      }
+    }
+    event.preventDefault();event.stopPropagation()
+  }
+  const end=async(event:PointerEvent)=>{
+    if(event.pointerId!==state.pointerId)return
+    cleanup()
+    try{if(node.hasPointerCapture(state.pointerId))node.releasePointerCapture(state.pointerId)}catch{}
+    reorderKey.value='';reorderGhost.value=undefined
+    if(!moved){reorderState=undefined;flushTrayRefresh();return}
+    suppressClick=true;window.setTimeout(()=>{suppressClick=false},0)
+    const keys=orderedTray.value.map(row=>row.app_key)
+    try{await invoke('tray_reorder',{keys})}
+    catch(err){report(err);trayRefreshPending=true}
+    finally{reorderState=undefined;flushTrayRefresh()}
+  }
+  reorderState=state
+  try{node.setPointerCapture(e.pointerId)}catch{}
+  window.addEventListener('pointermove',move,true)
+  window.addEventListener('pointerup',end,true)
+  window.addEventListener('pointercancel',end,true)
 }
 async function togglePin(item:TrayIcon){
   try{const list=await invoke<TrayIcon[]>('tray_set_pin',{id:item.id,pinned:!item.pinned});tray.value=list;markAlerting(list)}
@@ -398,6 +469,7 @@ onMounted(async()=>{
   window.setTimeout(scheduleLayout,80)
 })
 onUnmounted(()=>{
+  if(reorderState){reorderState.cleanup();reorderState=undefined}
   stops.forEach(stop=>stop())
   window.clearTimeout(trayTimer);window.cancelAnimationFrame(layoutFrame)
   if(trayHoverShow)window.clearTimeout(trayHoverShow)
@@ -420,8 +492,8 @@ onUnmounted(()=>{
       <section class="np-section">
         <div class="np-section-title"><span>后台应用</span><button type="button" class="np-link" title="刷新托盘图标" aria-label="刷新托盘图标" @click="refreshTray"><RefreshCw/></button></div>
         <div v-if="tray.length" class="np-tray-grid" role="list">
-          <div v-for="item in orderedTray" :key="item.id" class="np-tray-tile" role="listitem">
-            <button type="button" class="np-tray-main" :data-tray-id="item.id" :title="hoveredTrayId===item.id?undefined:trayTitle(item)" :aria-label="item.name||item.detail" @mouseenter="trayHover($event,item)" @mouseleave="trayLeave" @click="clickTray(item,'left')" @contextmenu.prevent.stop="clickTray(item,'right')">
+          <div v-for="item in orderedTray" :key="item.id" class="np-tray-tile" :class="{reordering:reorderKey===item.id}" role="listitem">
+            <button type="button" class="np-tray-main" :data-tray-id="item.id" :title="hoveredTrayId===item.id||reorderKey?undefined:trayTitle(item)" :aria-label="item.name||item.detail" @pointerdown.stop="beginPanelTrayReorder($event,item)" @mouseenter="trayHover($event,item)" @mouseleave="trayLeave" @click="clickTray(item,'left')" @contextmenu.prevent.stop="clickTray(item,'right')">
               <img v-if="item.icon" :src="item.icon" :class="{blank:item.blank}" alt="" draggable="false">
               <span v-else class="np-initial">{{(item.name||'?').slice(0,1).toUpperCase()}}</span>
             </button>
@@ -466,6 +538,10 @@ onUnmounted(()=>{
       </section>
       <output v-if="error" class="np-error" role="alert">{{error}}</output>
     </section>
+    <div v-if="reorderGhost" class="np-reorder-ghost" :style="{left:reorderGhost.x+'px',top:reorderGhost.y+'px'}">
+      <img v-if="reorderGhost.item.icon" :src="reorderGhost.item.icon" :class="{blank:reorderGhost.item.blank}" alt="">
+      <span v-else class="np-initial">{{(reorderGhost.item.name||'?').slice(0,1).toUpperCase()}}</span>
+    </div>
   </div>
 </template>
 
@@ -492,7 +568,8 @@ html,body,#notification-panel-root{margin:0;width:max-content;height:auto;overfl
 .np-tray-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;max-height:184px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#ffffff2a transparent;padding-right:2px}
 .np-tray-tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;padding:3px 2px 4px;border-radius:11px}
 .np-tray-tile:hover{background:#ffffff0c}
-.np-tray-main{display:grid;place-items:center;width:38px;height:38px;padding:6px;border:0;border-radius:10px;background:#ffffff0a;cursor:pointer;transition:background .14s,transform .14s}
+.np-tray-tile.reordering{opacity:.35}
+.np-tray-main{display:grid;place-items:center;width:38px;height:38px;padding:6px;border:0;border-radius:10px;background:#ffffff0a;cursor:pointer;transition:background .14s,transform .14s;touch-action:none}
 .np-tray-main:hover{background:#ffffff1a;transform:translateY(-1px)}
 .np-tray-main img{width:100%;height:100%;object-fit:contain;transition:opacity .06s linear}
 .np-tray-main img.blank{opacity:0}
@@ -503,6 +580,9 @@ html,body,#notification-panel-root{margin:0;width:max-content;height:auto;overfl
 .np-tray-pin.active{color:var(--accent)}
 .np-tray-pin svg{width:11px;height:11px}
 .np-initial{display:grid;place-items:center;width:100%;height:100%;font-weight:650;color:#161629;border-radius:26%;background:linear-gradient(135deg,var(--accent),#8b7cf6)}
+.np-reorder-ghost{position:fixed;z-index:100;pointer-events:none;display:grid;place-items:center;width:38px;height:38px;padding:6px;transform:translate(-50%,-50%) scale(1.08);border-radius:10px;background:#181b32ee;box-shadow:0 12px 28px #0009;opacity:.95}
+.np-reorder-ghost img{width:100%;height:100%;object-fit:contain}
+.np-reorder-ghost img.blank{opacity:0}
 .np-empty{margin:0;padding:8px 2px;color:#838aa9;font-size:11px;text-align:center}
 .np-history{display:flex;flex-direction:column;gap:3px;max-height:168px;overflow:auto;scrollbar-width:thin;scrollbar-color:#ffffff2a transparent}
 .np-history-row{display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:10px;cursor:pointer;transition:background .14s}

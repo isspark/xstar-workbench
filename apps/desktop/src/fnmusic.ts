@@ -65,6 +65,7 @@ type SyncedState = {
 type ChannelMessage =
   | {type: 'state'; ownerId: string; state: SyncedState}
   | {type: 'settings'; volume?: number; playMode?: PlayMode}
+  | {type: 'command'; action: 'toggle'|'next'|'previous'}
   | {type: 'sync-request'}
 
 function windowId() {
@@ -122,6 +123,10 @@ function ownsPlayback() {
 
 function post(message: ChannelMessage) {
   try { channel?.postMessage(message) } catch { /* channel closed */ }
+}
+
+function sendControl(action: 'toggle'|'next'|'previous') {
+  post({type: 'command', action})
 }
 
 function persistPlayback(force = false) {
@@ -484,6 +489,12 @@ if (typeof BroadcastChannel !== 'undefined') {
       applyRemoteState(message.ownerId, message.state)
     } else if (message.type === 'settings') {
       applySettings(message)
+    } else if (message.type === 'command') {
+      if (ownsPlayback()) {
+        if (message.action === 'toggle') void toggle()
+        else if (message.action === 'next') void next()
+        else if (message.action === 'previous') void previous()
+      }
     } else if (message.type === 'sync-request') {
       if (ownsPlayback()) broadcastState()
     }
@@ -504,5 +515,5 @@ export function useFnMusic() {
     const seconds = Math.round(total * progress.value / 100)
     return formatDuration(seconds * 1000)
   })
-  return {tracks, currentIndex, current, hiresCount, playing, volume, progress, lyrics, playMode, connected, configured, busy, syncedAt, address, currentTime, libraryLoaded, play, toggle, next, previous, shuffle, cyclePlayMode, setVolume, sync, saveConnection, loadConfig, loadLibrary, testConnection}
+  return {tracks, currentIndex, current, hiresCount, playing, volume, progress, lyrics, playMode, connected, configured, busy, syncedAt, address, currentTime, libraryLoaded, play, toggle, next, previous, sendControl, shuffle, cyclePlayMode, setVolume, sync, saveConnection, loadConfig, loadLibrary, testConnection}
 }

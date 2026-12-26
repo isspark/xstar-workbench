@@ -2208,6 +2208,28 @@ fn reorder_pinned(existing: &[String], requested: &[String]) -> Vec<String> {
     ordered
 }
 
+/// Keeps requested order for known keys while retaining offline or stale keys
+/// afterwards so their relative order is not lost.
+fn reorder_known(existing: &[String], requested: &[String], allowed: &[String]) -> Vec<String> {
+    let mut ordered: Vec<String> = Vec::new();
+    for key in requested.iter().take(256) {
+        if (existing.contains(key) || allowed.contains(key)) && !ordered.contains(key) {
+            ordered.push(key.clone());
+        }
+    }
+    for key in existing {
+        if !ordered.contains(key) && ordered.len() < 512 {
+            ordered.push(key.clone());
+        }
+    }
+    for key in allowed {
+        if !ordered.contains(key) && ordered.len() < 512 {
+            ordered.push(key.clone());
+        }
+    }
+    ordered
+}
+
 /// Changes the display order of pinned tray icons shown on the Notification
 /// Dock while keeping pins that are not currently running.
 #[tauri::command]
@@ -2232,6 +2254,43 @@ pub fn tray_reorder_pinned(
     Ok(())
 }
 
+/// Changes the order of all tray icons shown in the expanded tray panel.
+/// Pinned icons keep their own pin order and every other live icon follows the
+/// requested order in `tray_order`; pins are never added or removed implicitly.
+#[tauri::command]
+pub fn tray_reorder(
+    app: AppHandle,
+    host: State<'_, Host>,
+    keys: Vec<String>,
+) -> R<()> {
+    let live = snapshot()?;
+    let requested: Vec<String> = keys.iter().map(|value| normalize_pin_key(value)).collect();
+    {
+        let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
+        let mut next = store.cfg.clone();
+        let existing_pinned: Vec<String> = next
+            .tray_pinned
+            .iter()
+            .map(|value| normalize_pin_key(value))
+            .collect();
+        next.tray_pinned = reorder_pinned(&existing_pinned, &requested);
+        let existing_order: Vec<String> = next
+            .tray_order
+            .iter()
+            .map(|value| normalize_pin_key(value))
+            .collect();
+        let allowed: Vec<String> = live
+            .iter()
+            .map(|item| item.app_key.clone())
+            .filter(|key| !existing_pinned.contains(key))
+            .collect();
+        next.tray_order = reorder_known(&existing_order, &requested, &allowed);
+        store.commit(next, None)?;
+    }
+    let _ = app.emit("tray-changed", ());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2246,6 +2305,30 @@ mod tests {
             "exe:a".to_string(),
         ];
         assert_eq!(reorder_pinned(&existing, &requested), vec!["exe:c", "exe:a", "exe:b"]);
+    }
+
+    #[test]
+    fn tray_reorder_keeps_live_order_and_offline_history() {
+        let existing = vec![
+            "exe:offline".to_string(),
+            "exe:b".to_string(),
+            "exe:a".to_string(),
+        ];
+        let allowed = vec![
+            "exe:a".to_string(),
+            "exe:b".to_string(),
+            "exe:fresh".to_string(),
+        ];
+        let requested = vec![
+            "exe:b".to_string(),
+            "exe:fresh".to_string(),
+            "exe:a".to_string(),
+            "exe:hidden".to_string(),
+        ];
+        assert_eq!(
+            reorder_known(&existing, &requested, &allowed),
+            vec!["exe:b", "exe:fresh", "exe:a", "exe:offline"]
+        );
     }
 
     fn payload(op: u32, hwnd: u32, id: u32, flags: u32, icon: u32, tip: &str) -> Vec<u8> {

@@ -3,7 +3,7 @@
 //! The page measures its own content and asks Rust to resize/position the
 //! native window so transparent padding never blocks the desktop.
 
-use crate::store::{Host, R};
+use crate::store::{Host, NotificationAnchor, R};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "notification-dock";
@@ -11,7 +11,7 @@ pub const LABEL: &str = "notification-dock";
 /// The tray Dock is normally always-on-top, but yields below a full-screen
 /// application. Keep the Tauri flag and native z-order in sync.
 fn apply_zorder(window: &tauri::WebviewWindow) -> R<()> {
-    let topmost = crate::bar::foreground_fullscreen_window() == 0;
+    let topmost = !crate::bar::foreground_fullscreen_for(window);
     window
         .set_always_on_top(topmost)
         .map_err(|e| e.to_string())?;
@@ -35,7 +35,7 @@ pub fn prepare(app: &AppHandle) -> R<()> {
     }
     let topmost = crate::bar::foreground_fullscreen_window() == 0;
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("notification-dock.html".into()))
-        .additional_browser_args(crate::BROWSER_ARGS)
+        .additional_browser_args(crate::browser_args())
         .title("XStar · 通知 Dock")
         .decorations(false)
         .shadow(false)
@@ -105,6 +105,17 @@ fn theme_free_position(theme: &serde_json::Value) -> Option<(i32, i32)> {
     ))
 }
 
+#[derive(Clone, serde::Serialize, Debug)]
+pub struct AnchorState {
+    pub monitor_key: String,
+    pub edge: u8,
+    pub offset: f64,
+    pub inset: f64,
+    pub free: bool,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
 fn anchor_from_theme(theme: &serde_json::Value, scale: f64) -> Anchor {
     Anchor {
         edge: theme_number(theme, "trayDockEdge", 0.0).round().clamp(0.0, 3.0) as u8,
@@ -113,6 +124,95 @@ fn anchor_from_theme(theme: &serde_json::Value, scale: f64) -> Anchor {
         scale,
         free: theme_free_position(theme),
     }
+}
+
+fn anchor_state(monitor: &crate::displays::MonitorInfo, anchor: Anchor) -> AnchorState {
+    AnchorState {
+        monitor_key: monitor.key.clone(),
+        edge: anchor.edge,
+        offset: anchor.offset,
+        inset: anchor.inset,
+        free: anchor.free.is_some(),
+        x: anchor.free.map(|(x, _)| x),
+        y: anchor.free.map(|(_, y)| y),
+    }
+}
+
+/// Choose the monitor that owns the notification Dock right now.
+///
+/// - Primary mode always uses the primary monitor.
+/// - Source mode follows the cursor unless the user explicitly dragged the
+///   Dock to a free position; that free position stays on its own monitor so
+///   later content resizes or cursor movement cannot clamp it onto another
+///   screen. Legacy `trayDockX/Y` values are also mapped to the monitor that
+///   actually contains them.
+fn target_monitor(app: &AppHandle) -> Option<crate::displays::MonitorInfo> {
+    let (follow, active_free, theme) = {
+        let host = app.state::<Host>();
+        let store = host.0.lock().ok()?;
+        (
+            store.cfg.displays.notifications == crate::store::NotifyScope::Source,
+            store.cfg.notification_free_monitor.clone(),
+            store.cfg.theme.clone(),
+        )
+    };
+    if !follow {
+        return crate::displays::primary(app);
+    }
+    if let Some(key) = active_free {
+        if let Some(monitor) = crate::displays::find(app, &key) {
+            return Some(monitor);
+        }
+    }
+    if let Some((x, bottom)) = theme_free_position(&theme) {
+        if let Some(monitor) =
+            crate::displays::monitor_for_point(app, x, bottom.saturating_sub(1))
+        {
+            return Some(monitor);
+        }
+    }
+    crate::displays::cursor_monitor(app).or_else(|| crate::displays::primary(app))
+}
+
+fn anchor_for_monitor(
+    app: &AppHandle,
+    monitor: &crate::displays::MonitorInfo,
+    scale: f64,
+) -> Anchor {
+    let (theme, stored) = {
+        let host = app.state::<Host>();
+        let store = host.0.lock().ok();
+        match store {
+            Some(store) => (
+                store.cfg.theme.clone(),
+                store.cfg.notification_anchors.get(&monitor.key).cloned(),
+            ),
+            None => (serde_json::Value::Null, None),
+        }
+    };
+    if let Some(stored) = stored {
+        return Anchor {
+            edge: stored.edge.min(3),
+            offset: stored.offset.clamp(0.0, 100.0),
+            inset: stored.inset.clamp(0.0, 80.0),
+            scale,
+            free: stored.free,
+        };
+    }
+    let mut anchor = anchor_from_theme(&theme, scale);
+    if let Some((x, bottom)) = anchor.free {
+        if !crate::displays::contains(monitor, x, bottom.saturating_sub(1)) {
+            anchor.free = None;
+        }
+    }
+    anchor
+}
+
+pub fn anchor_state_for_target(app: &AppHandle) -> Option<AnchorState> {
+    let monitor = target_monitor(app)?;
+    let scale = monitor.scale.max(0.5);
+    let anchor = anchor_for_monitor(app, &monitor, scale);
+    Some(anchor_state(&monitor, anchor))
 }
 
 fn anchor_override(
@@ -188,7 +288,7 @@ fn anchor_coordinates(
     (x.clamp(area_x, max_x), y.clamp(area_y, max_y))
 }
 
-pub fn resize(app: &AppHandle, width: f64, height: f64, scale: Option<f64>) -> R<bool> {
+pub fn resize(app: &AppHandle, width: f64, height: f64, scale: Option<f64>) -> R<AnchorState> {
     resize_with(app, width, height, scale, None)
 }
 
@@ -197,8 +297,8 @@ fn resize_with(
     width: f64,
     height: f64,
     scale: Option<f64>,
-    preview: Option<(u8, f64, f64, Option<i32>, Option<i32>)>,
-) -> R<bool> {
+    preview: Option<(u8, f64, f64)>,
+) -> R<AnchorState> {
     let window = app.get_webview_window(LABEL).ok_or("通知 Dock 窗口不存在")?;
     let scale = match scale {
         Some(value) if value.is_finite() && (0.5..=4.0).contains(&value) => value,
@@ -206,44 +306,71 @@ fn resize_with(
     };
     let width = width.clamp(120.0, 900.0);
     let height = height.clamp(48.0, 1600.0);
+    // `scale` is the source window's page DPR. SetWindowPos needs the current
+    // monitor's physical pixels; Windows/Tao preserves logical size when the
+    // window crosses a DPI boundary and scales it to the target DPI. Anchor
+    // coordinates must therefore be calculated with the target DPI's size.
     let physical = tauri::PhysicalSize::new(
         (width * scale).round().max(1.0) as u32,
         (height * scale).round().max(1.0) as u32,
     );
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let (x, y) = if let Some(monitor) = monitor {
-        let (area_x, area_y, area_w, area_h) = crate::native_taskbar::monitor_area(&monitor);
-        let anchor = if let Some(anchor) = preview.and_then(|(edge, offset, inset, x, y)| {
-            anchor_override(Some(edge), Some(offset), Some(inset), x, y, scale)
-        }) {
-            anchor
+    let monitor = target_monitor(app);
+    let (x, y, state, final_size) = if let Some(monitor) = monitor {
+        let current_scale = crate::displays::monitor_for_window(&window)
+            .map(|current| current.scale)
+            .filter(|value| *value > 0.5)
+            .or_else(|| window.scale_factor().ok().filter(|value| *value > 0.0));
+        let target_scale = match current_scale {
+            Some(current) if (current - monitor.scale).abs() > 0.001 => {
+                scale * (monitor.scale.max(0.5) / current)
+            }
+            _ => scale,
+        }
+        .clamp(0.5, 4.0);
+        let final_size = tauri::PhysicalSize::new(
+            (width * target_scale).round().max(1.0) as u32,
+            (height * target_scale).round().max(1.0) as u32,
+        );
+        let (area_x, area_y, area_w, area_h) =
+            (monitor.work_x, monitor.work_y, monitor.work_w, monitor.work_h);
+        let base = anchor_for_monitor(app, &monitor, target_scale);
+        let anchor = if base.free.is_some() {
+            // A saved free position belongs to this monitor and always wins
+            // over cursor-follow and previews, so resizing cannot move it.
+            base
+        } else if let Some((edge, offset, inset)) = preview {
+            Anchor { edge, offset, inset, scale: target_scale, free: None }
         } else {
-            let theme = app
-                .state::<Host>()
-                .0
-                .lock()
-                .map(|store| store.cfg.theme.clone())
-                .unwrap_or(serde_json::Value::Null);
-            anchor_from_theme(&theme, scale)
+            base
         };
-        anchor_coordinates(
+        let (x, y) = anchor_coordinates(
             anchor,
             area_x,
             area_y,
             area_w,
             area_h,
-            physical.width,
-            physical.height,
-        )
+            final_size.width,
+            final_size.height,
+        );
+        (x, y, anchor_state(&monitor, anchor), final_size)
     } else {
         let old = window
             .outer_position()
             .map_err(|e| e.to_string())?;
-        (old.x, old.y)
+        (
+            old.x,
+            old.y,
+            AnchorState {
+                monitor_key: String::new(),
+                edge: 0,
+                offset: 100.0,
+                inset: 12.0,
+                free: false,
+                x: None,
+                y: None,
+            },
+            physical,
+        )
     };
     #[cfg(windows)]
     unsafe {
@@ -251,17 +378,24 @@ fn resize_with(
             SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
         };
         let hwnd_raw = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-        let ok = SetWindowPos(
-            hwnd_raw as _,
-            std::ptr::null_mut(),
-            x,
-            y,
-            physical.width as i32,
-            physical.height as i32,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        );
-        if ok == 0 {
-            return Err("无法调整通知 Dock 窗口".into());
+        // Move with the target DPI's final size so Windows classifies the window
+        // on the destination monitor, then re-apply once because Tao's
+        // WM_DPICHANGED handler rescales the rectangle while preserving logical
+        // size. The second call runs after the window DPI has settled and makes
+        // the physical size and anchored edge exact.
+        for _ in 0..2 {
+            let ok = SetWindowPos(
+                hwnd_raw as _,
+                std::ptr::null_mut(),
+                x,
+                y,
+                final_size.width as i32,
+                final_size.height as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+            if ok == 0 {
+                return Err("无法调整通知 Dock 窗口".into());
+            }
         }
         crate::bar::apply_hwnd_topmost(hwnd_raw, true);
     }
@@ -270,13 +404,13 @@ fn resize_with(
         use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
         let _ = (HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE);
         window
-            .set_size(physical)
-            .map_err(|e| e.to_string())?;
-        window
             .set_position(tauri::PhysicalPosition::new(x, y))
             .map_err(|e| e.to_string())?;
+        window
+            .set_size(final_size)
+            .map_err(|e| e.to_string())?;
     }
-    Ok(true)
+    Ok(state)
 }
 
 #[tauri::command]
@@ -288,9 +422,7 @@ pub fn notification_dock_resize(
     edge: Option<u8>,
     offset: Option<f64>,
     inset: Option<f64>,
-    x: Option<i32>,
-    y: Option<i32>,
-) -> R<bool> {
+) -> R<AnchorState> {
     let resolved_scale = match scale {
         Some(value) if value.is_finite() && (0.5..=4.0).contains(&value) => value,
         _ => app
@@ -298,9 +430,14 @@ pub fn notification_dock_resize(
             .and_then(|window| window.scale_factor().ok())
             .unwrap_or(1.0),
     };
-    let preview = anchor_override(edge, offset, inset, x, y, resolved_scale)
-        .map(|a| (a.edge, a.offset, a.inset, x, y));
+    let preview = anchor_override(edge, offset, inset, None, None, resolved_scale)
+        .map(|a| (a.edge, a.offset, a.inset));
     resize_with(&app, width, height, scale, preview)
+}
+
+#[tauri::command]
+pub fn notification_dock_anchor_state(app: AppHandle) -> R<AnchorState> {
+    anchor_state_for_target(&app).ok_or_else(|| "未找到显示器".into())
 }
 
 #[derive(serde::Serialize)]
@@ -316,13 +453,12 @@ pub struct DockArea {
 /// native taskbar is hidden).
 #[tauri::command]
 pub fn notification_dock_area(window: tauri::WebviewWindow) -> R<DockArea> {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten())
+    use tauri::Manager;
+    let app = window.app_handle();
+    let monitor = crate::displays::monitor_for_window(&window)
+        .or_else(|| target_monitor(app))
         .ok_or("无法获取显示器信息")?;
-    let (x, y, width, height) = crate::native_taskbar::monitor_area(&monitor);
+    let (x, y, width, height) = (monitor.work_x, monitor.work_y, monitor.work_w, monitor.work_h);
     Ok(DockArea {
         x,
         y,
@@ -337,6 +473,7 @@ pub fn notification_dock_area(window: tauri::WebviewWindow) -> R<DockArea> {
 pub fn notification_dock_set_anchor(
     app: AppHandle,
     host: State<'_, Host>,
+    window: tauri::WebviewWindow,
     edge: u8,
     offset: f64,
     inset: f64,
@@ -348,9 +485,36 @@ pub fn notification_dock_set_anchor(
     }
     let offset = (offset.clamp(0.0, 100.0) * 100.0).round() / 100.0;
     let inset = (inset.clamp(0.0, 80.0) * 100.0).round() / 100.0;
+    let monitor = x
+        .zip(y)
+        .and_then(|(px, py)| crate::displays::monitor_for_point(&app, px, py.saturating_sub(1)))
+        .or_else(|| crate::displays::monitor_for_window(&window))
+        .or_else(|| crate::displays::primary(&app))
+        .ok_or("no monitor")?;
+    let key = monitor.key.clone();
+    let target_key = target_monitor(&app).map(|monitor| monitor.key);
     {
         let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
         let mut next = store.cfg.clone();
+        let follow_source = next.displays.notifications == crate::store::NotifyScope::Source;
+        next.notification_anchors.insert(
+            key.clone(),
+            NotificationAnchor {
+                edge,
+                offset,
+                inset,
+                free: x.zip(y),
+            },
+        );
+        if x.is_some() && y.is_some() {
+            // In primary mode a drop outside the primary screen snaps back
+            // immediately; it must not hijack later source-follow behavior.
+            if follow_source || target_key.as_deref() == Some(key.as_str()) {
+                next.notification_free_monitor = Some(key.clone());
+            }
+        } else if next.notification_free_monitor.as_deref() == Some(key.as_str()) {
+            next.notification_free_monitor = None;
+        }
         if !next.theme.is_object() {
             next.theme = serde_json::json!({});
         }
@@ -399,8 +563,10 @@ pub fn sync(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn notification_dock_open(app: AppHandle) -> R<()> {
-    prepare(&app)
+pub async fn notification_dock_open(app: AppHandle) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || prepare(&app))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -412,7 +578,7 @@ pub fn notification_dock_enabled(host: State<'_, Host>) -> R<bool> {
 /// Turns the whole notification dock on or off: saves the setting, starts or
 /// stops the notification-area host and creates or hides the window.
 #[tauri::command]
-pub fn notification_dock_set_enabled(app: AppHandle, host: State<'_, Host>, enabled: bool) -> R<bool> {
+pub async fn notification_dock_set_enabled(app: AppHandle, host: State<'_, Host>, enabled: bool) -> R<bool> {
     {
         let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
         if store.safe {
@@ -422,26 +588,89 @@ pub fn notification_dock_set_enabled(app: AppHandle, host: State<'_, Host>, enab
         next.tray_dock_enabled = enabled;
         store.commit(next, None)?;
     }
-    if enabled {
-        crate::tray::start(app.clone());
-        crate::notify::prepare(&app, crate::notify::is_dnd());
-        crate::toast::prepare(&app);
-        prepare(&app)?;
-    } else {
-        crate::notification_panel::hide(&app);
-        if let Some(window) = app.get_webview_window(LABEL) {
-            let _ = window.hide();
+    tauri::async_runtime::spawn_blocking(move || -> R<bool> {
+        if enabled {
+            crate::tray::start(app.clone());
+            crate::notify::prepare(&app, crate::notify::is_dnd());
+            crate::toast::prepare(&app);
+            prepare(&app)?;
+        } else {
+            crate::notification_panel::hide(&app);
+            if let Some(window) = app.get_webview_window(LABEL) {
+                let _ = window.hide();
+            }
+            crate::tray::stop();
+            crate::toast::shutdown();
         }
-        crate::tray::stop();
-        crate::toast::shutdown();
+        let _ = app.emit("tray-dock-enabled", enabled);
+        Ok(enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub const BAR_SECTIONS: [&str; 5] = ["panel", "tray", "music", "clock", "bell"];
+
+pub fn normalize_bar_order(order: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    for id in order.iter().take(16) {
+        if BAR_SECTIONS.contains(&id.as_str()) && !normalized.contains(id) {
+            normalized.push(id.clone());
+        }
     }
-    let _ = app.emit("tray-dock-enabled", enabled);
-    Ok(enabled)
+    for id in BAR_SECTIONS {
+        if !normalized.iter().any(|value| value == id) {
+            normalized.push(id.to_string());
+        }
+    }
+    normalized
+}
+
+/// Persist the drag-reordered tray Dock bar sections (expand button, pinned
+/// tray icon group, playback controls, clock and notification bell).
+#[tauri::command]
+pub fn notification_dock_set_order(host: State<'_, Host>, order: Vec<String>) -> R<Vec<String>> {
+    let normalized = normalize_bar_order(&order);
+    let mut store = host.0.lock().map_err(|_| "状态锁定失败")?;
+    let mut next = store.cfg.clone();
+    if !next.theme.is_object() {
+        next.theme = serde_json::Value::Object(Default::default());
+    }
+    if let Some(theme) = next.theme.as_object_mut() {
+        theme.insert(
+            "trayDockOrder".into(),
+            serde_json::Value::Array(
+                normalized
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+    }
+    store.commit(next, None)?;
+    Ok(normalized)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_order_keeps_known_sections_and_fills_missing() {
+        let requested = vec![
+            "clock".to_string(),
+            "bogus".to_string(),
+            "panel".to_string(),
+            "clock".to_string(),
+        ];
+        assert_eq!(
+            normalize_bar_order(&requested),
+            vec!["clock", "panel", "tray", "music", "bell"]
+        );
+        let legacy: Vec<String> = Vec::new();
+        assert_eq!(normalize_bar_order(&legacy), BAR_SECTIONS);
+    }
 
     fn anchor(edge: u8, offset: f64, inset: f64) -> Anchor {
         Anchor {

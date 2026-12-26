@@ -27,7 +27,7 @@ pub(crate) fn check_dock(host: &Host) -> R {
 #[tauri::command]
 pub async fn dock_windows(host: State<'_, Host>, window: tauri::WebviewWindow) -> R<Vec<Task>> {
     check_dock(&host)?;
-    if window.label() != "desktop-dock" && (!window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true)) {
+    if !crate::bar::is_desktop_dock_label(window.label()) && (!window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true)) {
         return Ok(vec![]);
     }
     #[cfg(windows)]

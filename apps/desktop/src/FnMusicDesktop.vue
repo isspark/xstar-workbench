@@ -21,7 +21,8 @@ onMounted(() => { void music.loadConfig().catch(() => {}) })
 </script>
 
 <template>
-  <section class="fnmusic-app fnmusic-card" :class="{quiet: props.quiet, playing: music.playing.value}" data-card="fnmusic" data-title="音乐" aria-label="音乐桌面卡片">
+  <section class="fnmusic-app fnmusic-card desk-card-scale" :class="{quiet: props.quiet, playing: music.playing.value}" data-card="fnmusic" data-title="音乐" aria-label="音乐桌面卡片">
+    <div class="card-fill">
     <h3 class="fnmusic-widget-head">
       <span class="fnmusic-title-icon"><Music2/></span>
       <span class="fnmusic-card-title">音乐</span>
@@ -52,5 +53,6 @@ onMounted(() => { void music.loadConfig().catch(() => {}) })
     </template>
     <div v-else class="fnmusic-now-empty"><Music2/><b>尚未同步音乐库</b><span>打开音乐管理完成账号连接和同步</span></div>
     <button type="button" class="card-grip" aria-label="调整音乐卡片大小" title="拖动调整卡片大小"/>
+    </div>
   </section>
 </template>

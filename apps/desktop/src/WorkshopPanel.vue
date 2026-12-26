@@ -14,7 +14,7 @@ type DownloadsView={tasks:WorkshopTask[];tool:ToolStatus;maxConcurrent:number}
 const emit=defineEmits<{downloaded:[]}>()
 
 const kindLabels:Record<string,string>={scene:'场景',video:'视频',web:'网页',gif:'GIF',application:'应用程序',unknown:'壁纸'}
-const sortOptions=[['trend','热门趋势'],['totaluniquesubscribers','最多订阅'],['totalfavorited','最多收藏'],['timecreated','最新发布'],['mostrecent','最近更新']]
+const sortOptions=[['trend','热门趋势'],['totaluniquesubscribers','最多订阅'],['mostrecent','最新发布']]
 const kindOptions=[['all','全部类型'],['scene','场景'],['video','视频'],['web','网页'],['gif','GIF']]
 const statusLabels:Record<string,string>={queued:'排队中',authenticating:'登录/验证',downloading:'下载中',installing:'安装中',done:'已完成',failed:'失败',canceled:'已取消'}
 

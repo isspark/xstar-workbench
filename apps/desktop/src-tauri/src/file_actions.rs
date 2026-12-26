@@ -46,7 +46,7 @@ pub async fn desktop_edit(
     name: String,
 ) -> R {
     desktop_files::ensure_enabled(&host)?;
-    if window.label() != "main" || ids.len() > 1024 {
+    if !crate::displays::is_desktop_label(window.label()) || ids.len() > 1024 {
         return Err("无法执行此操作".into());
     }
     #[cfg(windows)]

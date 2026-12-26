@@ -318,7 +318,7 @@ fn validate_interval(value:u64)->Result<u64,String>{
 
 fn subscription_window(window:&tauri::WebviewWindow)->Result<String,String>{
  let label=window.label().to_string();
- if label=="main"||label=="panel"{Ok(label)}else{Err("当前窗口无权订阅系统监控".into())}
+ if crate::displays::is_desktop_label(&label)||label=="panel"{Ok(label)}else{Err("当前窗口无权订阅系统监控".into())}
 }
 
 #[tauri::command]

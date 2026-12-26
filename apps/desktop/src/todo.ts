@@ -1,6 +1,8 @@
 import {computed, reactive, ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {listen} from '@tauri-apps/api/event'
+import {isCardVisible, isSharedSecondaryScope} from './cardScope'
+import {getMonitorScope, scopedStorageGet, scopedStorageSet} from './monitorScope'
 
 declare function toast(message: string): void
 
@@ -268,6 +270,89 @@ export function clampWidgetRect(card: TodoWidget) {
   return changed
 }
 
+/* Shared mode on a secondary monitor keeps per-monitor widget overrides in
+ * scoped storage. The shared todo document stays untouched so clamping or
+ * dragging on a smaller screen never corrupts the primary desktop layout. */
+const SHARED_LAYOUT_KEY = 'xstar-todo-widget-layout'
+type WidgetRect = {x: number; y: number; w: number; h: number}
+const sharedWidgetLayout = reactive<Record<string, WidgetRect>>({})
+let sharedLayoutScope: string | null = null
+
+function sharedLayoutActive() {
+  return !IS_PANEL && isSharedSecondaryScope()
+}
+
+export function loadSharedWidgetLayout() {
+  if (IS_PANEL) return
+  const scope = getMonitorScope()
+  if (sharedLayoutScope === scope) return
+  sharedLayoutScope = scope
+  for (const id of Object.keys(sharedWidgetLayout)) delete sharedWidgetLayout[id]
+  if (!scope) return
+  try {
+    const raw = scopedStorageGet(SHARED_LAYOUT_KEY)
+    if (!raw) return
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed)) return
+    for (const [id, value] of Object.entries(parsed)) {
+      if (!isRecord(value)) continue
+      const x = Number(value.x), y = Number(value.y), w = Number(value.w), h = Number(value.h)
+      if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) sharedWidgetLayout[id] = {x, y, w, h}
+    }
+  } catch { /* ignore malformed local layout */ }
+}
+
+function persistSharedWidgetLayout() {
+  if (IS_PANEL || !getMonitorScope()) return
+  try { scopedStorageSet(SHARED_LAYOUT_KEY, JSON.stringify(sharedWidgetLayout)) } catch { /* ignore */ }
+}
+
+export function widgetDisplayRect(card: TodoWidget): WidgetRect {
+  const min = CARD_MIN_SIZE[card.type] || CARD_MIN_SIZE.list
+  const def = CARD_DEFAULT_SIZE[card.type] || CARD_DEFAULT_SIZE.list
+  let x = Number(card.x), y = Number(card.y), w = Number(card.w), h = Number(card.h)
+  if (![x, y, w, h].every(Number.isFinite)) {
+    w = def.w; h = def.h; x = 24; y = 84
+  }
+  if (sharedLayoutActive()) {
+    const override = sharedWidgetLayout[card.id]
+    if (override) {
+      x = override.x; y = override.y; w = override.w; h = override.h
+    } else {
+      const vw = window.innerWidth, vh = window.innerHeight
+      w = clampNumber(w || def.w, min.w, Math.max(min.w, vw - 16))
+      h = clampNumber(h || def.h, min.h, Math.max(min.h, vh - 16))
+      x = clampNumber(x, 8, Math.max(8, vw - w - 8))
+      y = clampNumber(y, 8, Math.max(8, vh - h - 8))
+    }
+  }
+  return {x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h)}
+}
+
+export function setWidgetDisplayRect(card: TodoWidget, next: Partial<WidgetRect>, persist = false) {
+  if (sharedLayoutActive()) {
+    const base = widgetDisplayRect(card)
+    sharedWidgetLayout[card.id] = {
+      x: Math.round(next.x ?? base.x), y: Math.round(next.y ?? base.y),
+      w: Math.round(next.w ?? base.w), h: Math.round(next.h ?? base.h),
+    }
+    if (persist) persistSharedWidgetLayout()
+    return
+  }
+  if (next.x !== undefined) card.x = next.x
+  if (next.y !== undefined) card.y = next.y
+  if (next.w !== undefined) card.w = next.w
+  if (next.h !== undefined) card.h = next.h
+}
+
+export function persistSharedWidgetDisplay() {
+  if (sharedLayoutActive()) persistSharedWidgetLayout()
+}
+
+export function isSharedWidgetLayout() {
+  return sharedLayoutActive()
+}
+
 function normalizeWidgets(projects: TodoProject[], rawWidgets: unknown, assignLayout: boolean): {widgets: TodoWidget[]; layoutChanged: boolean} {
   const source = Array.isArray(rawWidgets) ? rawWidgets : defaultWidgets(projects)
   const fallbackBoard = projects.some(p => p.id === 'inbox') ? 'inbox' : (projects[0]?.id || 'inbox')
@@ -297,12 +382,16 @@ function normalizeWidgets(projects: TodoProject[], rawWidgets: unknown, assignLa
   if (assignLayout) {
     const placed: TodoWidget[] = []
     let maxZ = 0
+    const sharedSecondary = sharedLayoutActive()
     for (const card of widgets) {
+      // Widgets owned by another desktop keep their saved coordinates intact;
+      // this window's smaller/larger work area must not clamp them.
+      if (!isCardVisible(`todo:${card.id}`)) continue
       const hasRect = ['x', 'y', 'w', 'h'].every(key => Number.isFinite(Number(card[key as keyof TodoWidget])))
       if (!hasRect) {
         Object.assign(card, findWidgetSpot(card.type, placed))
-        layoutChanged = true
-      } else if (clampWidgetRect(card)) {
+        if (!sharedSecondary) layoutChanged = true
+      } else if (!sharedSecondary && clampWidgetRect(card)) {
         layoutChanged = true
       }
       if (!Number.isFinite(Number(card.z))) {
@@ -317,9 +406,10 @@ function normalizeWidgets(projects: TodoProject[], rawWidgets: unknown, assignLa
 }
 
 export function clampAllWidgets(): boolean {
-  if (IS_PANEL) return false
+  if (IS_PANEL || sharedLayoutActive()) return false
   let changed = false
   for (const card of data.widgets) {
+    if (!isCardVisible(`todo:${card.id}`)) continue
     if (['x', 'y', 'w', 'h'].every(key => Number.isFinite(Number(card[key as keyof TodoWidget])))) {
       if (clampWidgetRect(card)) changed = true
     }
@@ -439,6 +529,10 @@ export function saveTodo(): Promise<void> {
   return run.then(() => {}, error => {
     toast(`保存失败：${String(error)}`)
   })
+}
+
+export function flushTodoSaves(): Promise<void> {
+  return saveChain.then(() => {}, () => {})
 }
 
 export function loadTodo(force = false): Promise<void> {
@@ -1619,6 +1713,7 @@ export function useTodo() {
     manageCard,
     loadTodo,
     saveTodo,
+    flushTodoSaves,
     // 查询
     projectById,
     statusOf,

@@ -5,9 +5,12 @@ import {
   Plus, Settings2, SquareCheck,
 } from 'lucide-vue-next'
 import TodoModals from './TodoModals.vue'
+import {isCardVisible,isPrimaryCardScope} from './cardScope'
 import {
-  CARD_MIN_SIZE, clampAllWidgets, columnTasks, describeWidget, dueInfo, dueTextShort, fmtDate,
-  isTaskDone, priorityLabel, projectById, sortWidgetTasks, statusOf, toISO, todayISO, useTodo,
+  CARD_DEFAULT_SIZE, CARD_MIN_SIZE, clampAllWidgets, columnTasks, describeWidget, dueInfo, dueTextShort, fmtDate,
+  isSharedWidgetLayout, isTaskDone, loadSharedWidgetLayout, persistSharedWidgetDisplay,
+  priorityLabel, projectById, setWidgetDisplayRect, sortWidgetTasks, statusOf, toISO, todayISO,
+  useTodo, widgetDisplayRect,
   type TodoCalendarRange, type TodoTask, type TodoWidget,
 } from './todo'
 
@@ -21,16 +24,18 @@ const emit = defineEmits<{
 
 const todo = useTodo()
 const {
-  data, loaded, loadTodo, saveTodo, bringCardToFront, toggleTask, openTaskEditor,
+  data, loaded, loadTodo, saveTodo, flushTodoSaves, bringCardToFront, toggleTask, openTaskEditor,
   moveTask, openCardManager, prepareOpenCard,
   widgetById, setCardRange,
 } = todo
 
+const shownWidgets = computed(() => data.widgets.filter(card => isCardVisible(`todo:${card.id}`)))
 const loadError = ref('')
 const draggingId = ref<string | null>(null)
 const resizingId = ref<string | null>(null)
 
 onMounted(() => {
+  loadSharedWidgetLayout()
   void loadTodo(true).catch(error => {
     loadError.value = String(error)
     toast(`待办加载失败：${String(error)}`)
@@ -60,7 +65,7 @@ const cardAlign = (window as unknown as {xstarCardAlign: CardAlignApi}).xstarCar
 
 type DragState = {
   cardId: string; el: HTMLElement; pointerId: number; px: number; py: number;
-  x: number; y: number; w: number; h: number;
+  x: number; y: number; w: number; h: number; grabX: number; grabY: number;
 }
 type ResizeState = {
   cardId: string; el: HTMLElement; pointerId: number; px: number; py: number;
@@ -70,18 +75,24 @@ let cardDrag: DragState | null = null
 let cardResize: ResizeState | null = null
 
 function snapRect(card: TodoWidget): SnapRect {
-  return {
-    x: Math.round(Number(card.x) || 0), y: Math.round(Number(card.y) || 0),
-    w: Math.round(Number(card.w) || 0), h: Math.round(Number(card.h) || 0),
-  }
+  return widgetDisplayRect(card)
+}
+function cardZoom(card: TodoWidget, rect: SnapRect) {
+  const base = CARD_DEFAULT_SIZE[card.type] || CARD_DEFAULT_SIZE.list
+  const min = CARD_MIN_SIZE[card.type] || CARD_MIN_SIZE.list
+  const area = Math.sqrt((Math.max(1, rect.w) / base.w) * (Math.max(1, rect.h) / base.h))
+  const limit = Math.min(rect.w / min.w, rect.h / min.h)
+  return Math.round(Math.min(2.5, Math.max(0.75, Math.min(area, limit))) * 100) / 100
 }
 function cardStyle(card: TodoWidget) {
+  const rect = widgetDisplayRect(card)
   return {
-    left: `${Math.round(Number(card.x) || 0)}px`,
-    top: `${Math.round(Number(card.y) || 0)}px`,
-    width: `${Math.round(Number(card.w) || 0)}px`,
-    height: `${Math.round(Number(card.h) || 0)}px`,
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.w}px`,
+    height: `${rect.h}px`,
     zIndex: 10 + (Number(card.z) || 1),
+    '--card-zoom': String(cardZoom(card, rect)),
   }
 }
 function onCardPointerDown(event: PointerEvent, card: TodoWidget) {
@@ -105,14 +116,16 @@ function startCardDrag(event: PointerEvent, card: TodoWidget, el: HTMLElement) {
   cardDrag = {
     cardId: card.id, el, pointerId: event.pointerId,
     px: event.clientX, py: event.clientY,
+    grabX: event.clientX - rect.x, grabY: event.clientY - rect.y,
     ...rect,
   }
   cardAlign.begin(el)
+  try { el.setPointerCapture(event.pointerId) } catch { /* ignore */ }
   draggingId.value = card.id
   document.body.classList.add('card-dragging')
   window.addEventListener('pointermove', onCardPointerMove)
   window.addEventListener('pointerup', endCardDrag)
-  window.addEventListener('pointercancel', endCardDrag)
+  window.addEventListener('pointercancel', cancelCardDrag)
 }
 function onCardPointerMove(event: PointerEvent) {
   if (!cardDrag || event.pointerId !== cardDrag.pointerId) return
@@ -123,20 +136,59 @@ function onCardPointerMove(event: PointerEvent) {
     y: cardDrag.y + event.clientY - cardDrag.py,
     w: cardDrag.w, h: cardDrag.h,
   })
-  card.x = next.rect.x
-  card.y = next.rect.y
+  setWidgetDisplayRect(card, {x: next.rect.x, y: next.rect.y})
 }
-function endCardDrag(event: PointerEvent) {
-  if (!cardDrag || event.pointerId !== cardDrag.pointerId) return
-  cardDrag.el.classList.remove('is-dragging')
-  cardAlign.end(cardDrag.el)
-  cardDrag = null
+function releaseCardDragHandle(drag: DragState) {
+  try {
+    if (drag.el.hasPointerCapture(drag.pointerId)) drag.el.releasePointerCapture(drag.pointerId)
+  } catch { /* ignore */ }
+  drag.el.classList.remove('is-dragging')
+  cardAlign.end(drag.el)
   draggingId.value = null
   document.body.classList.remove('card-dragging')
   window.removeEventListener('pointermove', onCardPointerMove)
   window.removeEventListener('pointerup', endCardDrag)
-  window.removeEventListener('pointercancel', endCardDrag)
-  void saveTodo()
+  window.removeEventListener('pointercancel', cancelCardDrag)
+}
+function cancelCardDrag(event: PointerEvent) {
+  if (!cardDrag || event.pointerId !== cardDrag.pointerId) return
+  const drag = cardDrag
+  const card = widgetById(drag.cardId)
+  cardDrag = null
+  releaseCardDragHandle(drag)
+  if (card) setWidgetDisplayRect(card, {x: drag.x, y: drag.y})
+}
+function endCardDrag(event: PointerEvent) {
+  if (!cardDrag || event.pointerId !== cardDrag.pointerId) return
+  const drag = cardDrag
+  const card = widgetById(drag.cardId)
+  cardDrag = null
+  releaseCardDragHandle(drag)
+  if (isSharedWidgetLayout()) {
+    persistSharedWidgetDisplay()
+    return
+  }
+  const transfer = (window as unknown as {xstarTransferCard?: (payload: unknown) => Promise<{moved: boolean}>}).xstarTransferCard
+  if (card && transfer) {
+    void (async () => {
+      // A pending z-order save from pointerdown still holds the old position;
+      // let it land before the backend moves the widget to another desktop.
+      await flushTodoSaves()
+      try {
+        const result = await transfer({
+          cardId: `todo:${card.id}`, frameCard: null,
+          grabX: drag.grabX, grabY: drag.grabY,
+          width: Number(card.w) || drag.w, height: Number(card.h) || drag.h,
+          sourceScale: window.devicePixelRatio || 1,
+        })
+        if (!result?.moved) await saveTodo()
+      } catch {
+        await saveTodo()
+      }
+    })()
+  } else {
+    void flushTodoSaves().then(() => saveTodo())
+  }
 }
 function startCardResize(event: PointerEvent, card: TodoWidget, el: HTMLElement) {
   event.preventDefault()
@@ -159,13 +211,13 @@ function onCardResizeMove(event: PointerEvent) {
   if (!cardResize || event.pointerId !== cardResize.pointerId) return
   const card = widgetById(cardResize.cardId)
   if (!card) return
+  const current = widgetDisplayRect(card)
   const next = cardAlign.resize(cardResize.el, {
-    x: Number(card.x) || 0, y: Number(card.y) || 0,
+    x: current.x, y: current.y,
     w: cardResize.w + event.clientX - cardResize.px,
     h: cardResize.h + event.clientY - cardResize.py,
   }, {w: cardResize.minW, h: cardResize.minH})
-  card.w = next.rect.w
-  card.h = next.rect.h
+  setWidgetDisplayRect(card, {w: next.rect.w, h: next.rect.h})
 }
 function endCardResize(event: PointerEvent) {
   if (!cardResize || event.pointerId !== cardResize.pointerId) return
@@ -177,6 +229,10 @@ function endCardResize(event: PointerEvent) {
   window.removeEventListener('pointermove', onCardResizeMove)
   window.removeEventListener('pointerup', endCardResize)
   window.removeEventListener('pointercancel', endCardResize)
+  if (isSharedWidgetLayout()) {
+    persistSharedWidgetDisplay()
+    return
+  }
   void saveTodo()
 }
 
@@ -415,13 +471,13 @@ function endCardDragCleanup() {
   <div class="todo-app todo-desktop-root">
     <div class="todo-desktop-layer" :class="{quiet: props.quiet}">
       <template v-if="loaded">
-        <div v-if="!data.widgets.length" class="desk-empty-hint">
+        <div v-if="!data.widgets.length && isPrimaryCardScope()" class="desk-empty-hint">
           <LayoutGrid/>
           <div><b>还没有待办卡片</b><small>在开始窗口顶部的「待办管理」→「桌面卡片」中添加列表或项目泳道卡片</small></div>
         </div>
         <section
-          v-for="card in data.widgets" :key="card.id"
-          class="todo-widget glass desk-card"
+          v-for="card in shownWidgets" :key="card.id"
+          class="todo-widget glass desk-card desk-card-scale"
           :class="[
             `widget-type-${card.type}`,
             {'is-dragging': draggingId === card.id, 'is-resizing': resizingId === card.id},
@@ -432,6 +488,7 @@ function endCardDragCleanup() {
           @pointerdown="onCardPointerDown($event, card)"
           @contextmenu.prevent.stop="emit('cardMenu', {id: card.id, title: describeWidget(card).title, x: $event.clientX, y: $event.clientY})"
         >
+          <div class="card-fill">
           <template v-if="card.type === 'list'">
             <header class="widget-head" title="按住标题栏拖动卡片，靠近其他卡片时自动对齐">
               <div class="widget-title">
@@ -582,6 +639,7 @@ function endCardDragCleanup() {
             </div>
             <button type="button" class="card-grip" :data-card-resize="card.id" title="拖动调整卡片大小" aria-label="拖动调整卡片大小"/>
           </template>
+          </div>
         </section>
       </template>
       <div v-else-if="loadError" class="desk-empty-hint">

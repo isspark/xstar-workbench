@@ -1,6 +1,6 @@
 [package]
 name = "xstar"
-version = "0.37.14"
+version = "0.37.15"
 edition = "2021"
 
 [build-dependencies]
@@ -18,7 +18,7 @@ sysinfo = {version="0.35",default-features=false,features= ["system"] }
 sha2 = "0.10"
 md5 = "0.7"
 regex = "1"
-reqwest = {version="0.12",default-features=false,features= ["json", "stream", "rustls-tls"] }
+reqwest = {version="0.12",default-features=false,features= ["json", "stream", "rustls-tls", "system-proxy"] }
 urlencoding = "2"
 futures-util = "0.3"
 libloading = "0.8"

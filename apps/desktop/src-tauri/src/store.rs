@@ -80,10 +80,86 @@ impl MonitorCardConfig{
   Ok(())
  }
 }
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceScope {
+  #[default]
+  Primary,
+  All,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum DockScope {
+  #[default]
+  Primary,
+  PerMonitor,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyScope {
+  #[default]
+  Primary,
+  Source,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum CardScope {
+  #[default]
+  Shared,
+  PerMonitor,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct DisplayConfig {
+  pub desktop: SurfaceScope,
+  pub dock: DockScope,
+  pub notifications: NotifyScope,
+  pub cards: CardScope,
+}
+impl DisplayConfig {
+  pub fn validate(&self) -> R<()> { Ok(()) }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct DockAnchor {
+  pub edge: u8,
+  pub offset: f64,
+}
+impl Default for DockAnchor {
+  fn default() -> Self { Self { edge: 0, offset: 50. } }
+}
+impl DockAnchor {
+  pub fn validate(&self) -> R<()> {
+    if self.edge > 3 || !self.offset.is_finite() || !(4.0..=96.0).contains(&self.offset) {
+      return Err("Dock 位置无效".into());
+    }
+    Ok(())
+  }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct NotificationAnchor {
+  pub edge: u8,
+  pub offset: f64,
+  pub inset: f64,
+  /// Free position stored as the physical left edge and bottom edge.
+  pub free: Option<(i32, i32)>,
+}
+impl Default for NotificationAnchor {
+  fn default() -> Self {
+    Self { edge: 0, offset: 100.0, inset: 12.0, free: None }
+  }
+}
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Config{
   pub enabled:BTreeMap<String,bool>,pub hidden:Vec<String>,#[serde(default)] pub hidden_cards:Vec<String>,pub locked:bool,pub positions:BTreeMap<String,(String,f64,f64)>,pub interval:u64,
+  #[serde(default)] pub displays:DisplayConfig,
+  #[serde(default)] pub dock_anchors:BTreeMap<String,DockAnchor>,
+  #[serde(default)] pub notification_anchors:BTreeMap<String,NotificationAnchor>,
+  #[serde(default,skip_serializing_if="Option::is_none")] pub notification_free_monitor:Option<String>,
+  /// Which monitor owns each desktop card when display cards are per-monitor.
+  #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub card_monitors:BTreeMap<String,String>,
   #[serde(default)] pub monitor_card:MonitorCardConfig,
   pub apps:Vec<String>,pub pins:Vec<String>,pub groups:BTreeMap<String,String>,pub projects:Vec<String>,pub tools:BTreeMap<String,String>,pub recent:Vec<(String,String)>,pub theme:Value,
   #[serde(default)] pub dock_always_on_top:bool,
@@ -442,5 +518,33 @@ fn load_pomodoro(db:&Connection)->pomodoro::Runtime{
    let mut cfg=store.cfg.clone();cfg.plugin("fnmusic","remove").unwrap();
    store.commit(cfg,Some(("fnmusic","remove"))).unwrap();
    assert!(!store.cfg.enabled.contains_key("fnmusic"));
+  }
+  #[test]fn display_config_defaults_roundtrip_and_dock_anchor_validation(){
+   let cfg:Config=serde_json::from_str("{}").unwrap();
+   assert_eq!(cfg.displays.desktop,SurfaceScope::Primary);
+   assert_eq!(cfg.displays.dock,DockScope::Primary);
+   assert_eq!(cfg.displays.notifications,NotifyScope::Primary);
+   assert_eq!(cfg.displays.cards,CardScope::Shared);
+   assert!(cfg.dock_anchors.is_empty());
+   let scoped:Config=serde_json::from_str(r#"{"displays":{"desktop":"all","dock":"primary","notifications":"primary","cards":"per_monitor"},"card_monitors":{"group-a":"m1234abcd"}}"#).unwrap();
+   assert_eq!(scoped.displays.cards,CardScope::PerMonitor);
+   assert_eq!(scoped.card_monitors["group-a"],"m1234abcd");
+   let round=serde_json::from_str::<Config>(&serde_json::to_string(&scoped).unwrap()).unwrap();
+   assert_eq!(round.displays.cards,CardScope::PerMonitor);
+   assert_eq!(round.card_monitors["group-a"],"m1234abcd");
+   let cfg:Config=serde_json::from_str(r#"{"displays":{"desktop":"all","dock":"per_monitor","notifications":"source"},"dock_anchors":{"m1234abcd":{"edge":2,"offset":40}},"notification_anchors":{"m1234abcd":{"edge":0,"offset":100,"inset":12,"free":[100,200]}},"notification_free_monitor":"m1234abcd"}"#).unwrap();
+   assert_eq!(cfg.notification_anchors["m1234abcd"].free, Some((100, 200)));
+   assert_eq!(cfg.notification_free_monitor.as_deref(), Some("m1234abcd"));
+   assert_eq!(cfg.displays.desktop,SurfaceScope::All);
+   assert_eq!(cfg.displays.dock,DockScope::PerMonitor);
+   assert_eq!(cfg.displays.notifications,NotifyScope::Source);
+   let anchor=cfg.dock_anchors.get("m1234abcd").unwrap();
+   assert_eq!((anchor.edge,anchor.offset),(2,40.0));
+   assert!(anchor.validate().is_ok());
+   assert!(DockAnchor{edge:4,offset:40.}.validate().is_err());
+   assert!(DockAnchor{edge:0,offset:2.}.validate().is_err());
+   // Older settings without display fields keep the single-primary behavior.
+   let legacy:Config=serde_json::from_str(r#"{"interval":2,"dock_always_on_top":true}"#).unwrap();
+   assert_eq!(legacy.displays,DisplayConfig::default());
   }
  }

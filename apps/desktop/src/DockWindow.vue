@@ -11,6 +11,7 @@ import {launchProgram,loadIcons,refreshPortable,refreshPrograms,resolvePin} from
 
 type Theme={color?:string;opacity?:number;blur?:number;radius?:number;border?:number;shadow?:number;style?:number;size?:number;icons?:number;iconRadius?:number;iconInnerSize?:number;iconInnerRadius?:number;iconArtRadius?:number;iconBg?:number;iconBgColor?:string;iconSize?:number;dock?:number;dockDirection?:number;dockLogo?:number;dockSize?:number;dockOpacity?:number;dockBlur?:number;dockBorder?:number;dockShadow?:number;dockGap?:number;dockRadius?:number;dockInset?:number;dockOffset?:number}
 type Config={pins:string[];cards:unknown[]|null;theme:Theme;dock_always_on_top?:boolean}
+type DockArea={x:number;y:number;width:number;height:number}
 const pins=ref<string[]>([]),theme=ref<Theme>({}),error=ref(''),dragging=ref(''),expanded=ref(''),dockTop=ref(false),shown=ref(false)
 const hoveredKey=ref('')
 const popupHeld=ref(false)
@@ -19,7 +20,8 @@ const reorderGhost=ref<{item:DockItem;x:number;y:number}|undefined>()
 const stops:UnlistenFn[]=[]
 const {preview,clear}=useThumbnails()
 const {notifications,forItem:notificationsFor}=useAppNotifications()
-const POPUP_OWNER='desktop-dock'
+const native=getCurrentWindow()
+const POPUP_OWNER=native.label
 let hoverShowTimer=0,popupShown=false,popupMode:''|'hover'|'windows'='',popupKey='',popupSeq=0
 const tasksEnabled=ref(false)
 const {items,icons,toggle,ready:tasksReady}=useDockTasks(()=>tasksEnabled.value,()=>pins.value,e=>error.value=String(e))
@@ -27,7 +29,6 @@ const hoverItem=computed(()=>items.value.find(item=>item.key===hoveredKey.value)
 const hoverAlerting=computed(()=>!!hoverItem.value?.windows.some(task=>task.alerting))
 const hoverMessages=computed(()=>hoverItem.value?notificationsFor(hoverItem.value).slice(0,6):[])
 const hoverOpen=computed(()=>!!hoverItem.value&&!expanded.value&&(hoverAlerting.value||hoverMessages.value.length>0))
-const native=getCurrentWindow()
 const shared=globalThis as typeof globalThis & {logo?:string;logoVariants?:Record<string,string>}
 const logo=shared.logo||shared.logoVariants?.dawn||''
 const channel=new BroadcastChannel('xstar-pages')
@@ -129,13 +130,25 @@ function pixelRatio(){return Math.max(0.5,Math.min(4,window.devicePixelRatio||1)
 // A small transparent margin keeps the fractional-pixel window edge from
 // clipping the Dock's border (especially the bottom edge) on scaled displays.
 const STAGE_PAD=2
-async function measureLimit(){
+async function dockArea():Promise<DockArea|null>{
+  try{
+    const area=await invoke<DockArea>('desktop_dock_area')
+    if(area&&area.width>0&&area.height>0)return area
+  }catch{/* Fall back to Tauri's monitor data. */}
   try{
     const monitor=await currentMonitor().then(v=>v||primaryMonitor())
-    if(!monitor)return
+    if(!monitor)return null
+    const work=monitor.workArea
+    return {x:work.position.x,y:work.position.y,width:work.size.width,height:work.size.height}
+  }catch{return null}
+}
+async function measureLimit(){
+  try{
+    const area=await dockArea()
+    if(!area)return
     const unit=pixelRatio()
     const inset=theme.value.dockInset??16
-    limit.value=Math.max(260,Math.round(monitor.workArea.size.width/unit-inset*2-STAGE_PAD*2))
+    limit.value=Math.max(260,Math.round(area.width/unit-inset*2-STAGE_PAD*2))
   }catch{/* Keep the content size when the monitor cannot be read. */}
 }
 async function applyNativeSize(force=false){
@@ -143,8 +156,11 @@ async function applyNativeSize(force=false){
   const frame=dockFrame();if(!frame)return
   const rect=frame.getBoundingClientRect();if(!rect.width||!rect.height)return
   const width=Math.ceil(rect.width)+STAGE_PAD*2,height=Math.ceil(rect.height)+STAGE_PAD*2,measured=`${width}x${height}`
-  if(!forcePlace&&measured===lastMeasured&&await windowInSync(width,height))return
   const place=placeDock||forcePlace
+  // Placement must run even when the CSS and physical size already agree:
+  // after a cross-DPI drag the size can look in sync while the window is still
+  // on the wrong monitor or outside its allowed work area.
+  if(!place&&measured===lastMeasured&&await windowInSync(width,height))return
   try{
     await invoke('resize_desktop_dock',{width,height,place,scale:pixelRatio()})
     lastMeasured=measured
@@ -197,7 +213,7 @@ async function load(sync=false){
     if(sync&&revealed)await invoke('sync_desktop_dock')
     const programsResult=await Promise.allSettled([refreshPrograms(),refreshPortable(pins.value)])
     if(programsResult[0].status==='fulfilled')await loadIcons(pins.value.map(resolvePin))
-    else error.value=`闂傚倸鍊搁崐鎼佸磹閹间礁纾归柟闂寸绾惧綊鏌熼梻瀵割槮缁炬儳缍婇弻鐔兼⒒鐎靛壊妲紒鎯у⒔閹虫捇鈥旈崘顏佸亾閿濆簼绨奸柟鐧哥秮閺岋綁顢橀悙鎼闂傚洤顦甸弻銊モ攽閸♀晜效婵炲瓨鍤庨崐婵嬪蓟閵堝绾ч柟绋块娴犳潙鈹戦纭锋敾婵＄偘绮欓妴浣肝旈崨顓犲姦濡炪倖甯掗崐濠氭儗閹剧粯鐓欑紓浣靛灩閺嬫稓鐥幆褋鍋㈤柡灞炬礃缁绘稖顦查悗姘煎墴瀵悂骞嬮敂瑙ｆ嫼闂佸憡绻傜€氼剟寮冲▎鎾寸厽婵°倐鍋撴俊顐ｇ〒閸掓帗绻濆顒€鍞ㄩ梺闈浤涢崪浣告櫗闂佽娴烽幊鎾寸珶婵犲洤绐楅柡鍥╁Ь婵啿鈹戦悩瀹犲缂佺姵宀搁弻锝夊棘閸喗鍊梺鎶芥敱閸ㄥ灝顫忔繝姘唶闁绘柨澧庣换浣糕攽閳藉棗鐏犻柣妤佹崌瀵鈽夐姀鈥充汗闂佸綊顣﹂悞锕傛偩閼测晝纾藉ù锝嗗灊閸氼偊鏌涚€ｎ剙浠辨鐐叉瀵噣宕煎┑鎰秱闂備線娼х换鍫ュ垂鐠囧弬锝夊炊椤掍讲鎷绘繛杈剧到濠€鍗烇耿娴犲鐓曢柕濞垮妽椤ュ銇勯鐐寸┛妞わ附濞婇弻锝呂旈埀顒勬煀閿濆拋娼栫紓浣股戞刊鎾煕濠靛棗顏╁ù鐘愁焽缁辨捇宕掑姣欍垽鏌ㄩ弴顏勵洭闁告帗甯楃换婵嗩潩椤掆偓閸炪劑鎮峰鍕煉鐎规洜鏁诲鎾閿涘嫬骞堟繝鐢靛仦閸ㄥ爼鏁冮锕€绀夐柣鏂垮悑閻撶喖鏌ｉ弮鍫缂佸妞介弻锛勪沪閻ｅ睗銉︺亜瑜岀欢姘跺蓟濞戙垹绠婚悹铏瑰劋閻庤顪冮妶鍡樼┛缂佹彃澧介幑銏犫攽閸♀晜鍍靛銈嗗坊閸嬫挾鈧鎸稿Λ婵嗩潖濞差亝顥堟繛鎴炴皑椤斿﹥绻濋悽闈涗汗闁稿鎹囧娲传閵夈儰鍝楀┑鐐差槹閻╊垶宕洪悙鍝勭闁挎棁妫勬禍褰掓⒑閼测斁鎷￠柛蹇旂〒閸掓帡鎮介崨濞炬嫼闂佸憡绋戦敃銉╁煕閹扮増鐓熸俊銈勭贰濞堟粎鈧鍠楅悡鈩冧繆閻戣棄鐓涢柛灞绢殕鐎氫粙姊绘担渚劸闁哄牜鍓熼幃鐑藉Ω閳轰胶顦ч柣蹇曞仒閸曟ɑ绂嶅鍕╀簻闁规崘娉涙禒褍顭胯缁嬫帡濡甸崟顖毼╅柨婵嗘噹婵箓鎮楃憴鍕闁稿锕ユ穱濠囨倻閽樺娼婇梺缁樏畷顒勊夊顓犵瘈闁汇垽娼ф禒锕傛煕閵娿儱顣抽柡渚囧枛铻栭柍褜鍓熼崺銏狀吋閸℃瑧鐦堥梺绋挎湰椤ㄥ棝寮埀顒勬⒒娴ｇ懓顕滅紒瀣灩閳ь剚鍑归崣鍐嚕閹剁瓔鏁嗛柛灞绢殔娴滈箖鎮峰▎蹇擃仾缂佲偓閸儲鐓曢柣妯虹－婢х敻鏌曢崱鏇狀槮闁宠棄顦～婊堝幢濡搫鍘為梻浣告惈椤︻垶鎮ч崘顔肩柧婵犲﹤鎳愮粈濠傘€掑锝呬壕濠殿喖锕ら…宄扮暦閹烘垟鏋庨柟瀛樼箓椤姊绘担绛嬪殐闁哥姵鐗犻幃銉╂偂鎼达絾娈鹃梺鍝勬川閸庢劙鎮￠妷鈺傜厱妞ゆ劧绲跨粻姗€鏌ㄥ☉娆戠煀闁宠鍨块幃娆撳级閹寸姳妗撶紓浣哄亾濠㈡绮旈崜浣诡潟闁绘劕鐡ㄩ崕鐔兼煥濠靛棙宸濋柨娑欑箞濮婅櫣绮欓幐搴㈡嫳闂佺厧缍婄粻鏍春閳ь剚銇勯幒宥囧妽闁稿﹥鍔楅埀顒冾潐濞叉﹢宕濋弽顓勫洭鎮ч崼鐔峰妳闂佹寧绻傚ú銊╁礉鐠鸿　鏀介柣鎰摠鐏忎即鏌涢埡浣告殻鐎规洘鍨块獮妯肩磼濡櫣妾繝鐢靛█濞佳兠洪姀锛勵洸婵犲﹤鐗婇悡娑氣偓骞垮劚閸燁偅淇婃總鍛婄厱闁靛牆楠告晶鎾煛瀹€瀣М妤犵偞甯掗濂稿炊閳哄啫骞嗛梻鍌欑閹碱偆鎮锕€绀夐柟杈剧畱缁犳牠鏌曡箛瀣偓鏇熷閻樼粯鐓曢柡鍥╁枎閻忕喖鏌涢妸銊ュ惞婵″弶鍔欓獮鎺懳旀担闀愭睏闁诲氦顫夊ú鏍洪妶澶婄厱闁割偁鍎查埛鎴︽煟閻斿憡绶茬紒鐙欏洦鐓欐い鏃傚帶閳ь剙娼￠悰顕€宕橀褎鈻岄柣搴ゎ潐濞叉粓宕㈣閸╃偤骞嬮敃鈧柋鍥煏韫囧ň鍋撻搹顐ゅ讲闂傚倸鍊搁崐鎼佸磹閻戣姤鍤勯柛鎾茬閸ㄦ繃銇勯弽顐粶缂佲偓婢舵劖鐓涢柛銉ｅ劚閻忣亪鏌￠崨顔剧疄闁哄本娲樺鍕幢濡崵褰呭┑鈩冾殔閹虫ê顫忓ú顏勫窛濠电姴鍟ˇ鈺呮⒑閸濄儱校鐎光偓閹间礁绠栭柛褎顨呴悞鍨亜閹烘垵顏柍閿嬪灴閺岋綁鎮㈤崨濠勫嚒闂佹娊鏀卞鑽ゆ閹烘挻缍囬柍杞扮劍閻忓牊绻濆▓鍨灀闁稿鎹囧娲箰鎼达絺妲堥柣搴㈠嚬閸ｏ綁銆佸▎鎾冲嵆闁靛繆妾ч幏娲⒑閸涘﹥灏扮憸鏉垮暞缁傚秵绂掔€ｎ偆鍘遍柣搴秵娴滄粓顢旈埡鍌樹簻闁哄浂浜炵粔顔姐亜閵忊€冲摵闁糕斁鍋撳銈嗗笒鐎氼剟鎷戦悢鍏肩厽闁哄啫鍊甸幏锟犳煛娴ｉ潻韬柡宀嬬秮楠炴﹢宕樺顔煎Ψ婵炲瓨绮嶇粙鎺撶┍婵犲洦鍊锋い蹇撳閸嬫捇濡舵径濠傚亶閻熸粎澧楃敮鎺旂矆婢舵劖鐓欓悗娑欘焽缁犳﹢鏌￠崱顓犵暤闁哄矉缍佸顕€宕掑Δ浣哥彵闂備浇妗ㄧ粈浣肝涘┑瀣摕婵炴垶鐭▽顏堟煙鐟欏嫬濮囨い銉︾箓閳规垿鎮欓懠顒€顣堕梺绋块叄娴滃爼宕洪悙鍝勭闁挎棁妫勬禍褰掓⒑閸撹尙鍘涢柛瀣噹琚欓柛鏇ㄥ灡閳锋垹绱掔€ｎ偒鍎ラ柛搴㈠灥閳规垿鎮欓埡浣峰濠碉紕鍋戦崐鎴﹀垂濞差亝鍤屽Δ锝呭暊閳ь剨绠撴俊鎼佸煛娴ｅ摜鐛╂俊鐐€栭悧妤呮偡瑜旈幃宄扳攽鐎ｎ偀鎷绘繛杈剧导鐠€锕傚绩娴煎瓨鐓欐繛鑼额唺缁ㄤ粙鏌嶈閸撶喎顭囪閹矂宕掑鐓庢濡炪倖鍔戦崐鎰板磻閹剧粯鏅查幖绮瑰墲閻忓秹姊虹紒妯诲碍缂佺粯鍔欓垾锔炬崉閵婏箑纾梺缁樺灦閿曗晛螞閳ユ枼鏀介柣鎰级閸ｅ綊鏌熼搹顐㈠婵″弶鍔欓獮鎺懳旈埀顒勬倿閸偁浜滈柟鐑樺灥閳ь剛鏁诲畷鎴﹀箻缂佹ɑ娅滈柟鑲╄ˉ閳ь剝灏欓幐澶娾攽閻愯尙鎽犵紒顔肩Ф閸掓帡骞樼拠鑼舵憰闂佺粯姊婚崢褎瀵奸悩缁樼厱闁哄洢鍔岀敮銊╂煏婢跺棙娅嗛柣鎾存礋閻擃偊宕堕妸锕€鏆楅梺璇茬箺娴滎剛妲愰幒鎾寸秶闁靛鍎抽悷鏌ユ倵閸偅绶查悗姘煎弮楠炲棝寮崼婵愭綂濡炪値鍋掗崗姗€宕戦幘璇茬疀妞ゆ帒顦扮€靛矂姊洪棃娑氬缂併劏鍋愰懞杈ㄧ節濮橆厾鍘遍梺缁樻椤ユ捇骞楅悩鐫酣宕惰闊剛鈧娲栭妶绋款嚕閹绢喗鍊烽柤鐓庣亪閸嬫捇宕归瑙勬杸闁圭儤濞婂畷鎰板箛閺夎法锛涢梺鍦亾閻ｎ亝绂嶅鍕╀簻闁规壋鏅涢悘顏堟煕閻樻垚鎴﹀箞閵婏妇绡€闁告侗鍣禒鈺冪磽娓氬洤鏋熼柣鐔叉櫅閻ｇ柉銇愰幒婵囨櫔闂佸憡渚楅崢鐓庢暜闂傚倸鍊搁崐鐑芥嚄閸洖纾块柣銏㈩焾閻ら箖鏌嶉崫鍕櫣闁搞劌鍊搁湁闁稿繐鍚嬮崕妤呮煛娴ｅ壊鍎旈柡灞诲妼閳规垿宕遍埡鍌傦妇绱撴担鍝勑ョ紒顕呭灦婵＄敻宕熼姘辩潉闂佺鏈〃鍡欌偓姘☉閳规垿鎮欓棃娑樹粯闂佹寧娲︽禍婊堬綖韫囨拋娲敂閸曨収鍞堕梺纭呭閹活亞寰婇崫鍕庯綁宕奸妷锔惧幗闁瑰吋鐣崹褰掑吹椤掑嫭鐓曢柟鎯ь嚟閹冲洦銇?{String(programsResult[0].reason)}`
+    else error.value=`无法读取应用列表：${String(programsResult[0].reason)}`
     tasksEnabled.value=true
     await nextTick()
     if(!revealed)await revealDock()
@@ -395,7 +411,7 @@ async function startDockDrag(e:PointerEvent){
   placeDock=false
   const node=e.currentTarget as HTMLElement
   const pointerId=e.pointerId
-  const startX=e.screenX,startY=e.screenY
+  let lastScreenX=e.screenX,lastScreenY=e.screenY
   let origin:PhysicalPosition|undefined
   let deltaX=0,deltaY=0,pending=0
   let stopped=false
@@ -405,8 +421,12 @@ async function startDockDrag(e:PointerEvent){
   }
   const move=(event:PointerEvent)=>{
     if(event.pointerId!==pointerId)return
-    deltaX=(event.screenX-startX)*pixelRatio()
-    deltaY=(event.screenY-startY)*pixelRatio()
+    // Incremental movement with the current DPR avoids coordinate jumps when
+    // crossing monitors with mixed display scaling.
+    const ratio=pixelRatio()
+    deltaX+=(event.screenX-lastScreenX)*ratio
+    deltaY+=(event.screenY-lastScreenY)*ratio
+    lastScreenX=event.screenX;lastScreenY=event.screenY
     if(!origin||pending)return
     pending=requestAnimationFrame(()=>{pending=0;void place()})
   }
@@ -435,19 +455,21 @@ async function startDockDrag(e:PointerEvent){
 }
 async function saveDockPosition(){
   try{
-    const [pos,size]=await Promise.all([native.outerPosition(),native.outerSize()])
-    const monitor=await currentMonitor().then(v=>v||primaryMonitor())
-    if(!monitor)return
-    const work=monitor.workArea
-    const distances=[work.size.height-(pos.y+size.height-work.position.y),pos.y-work.position.y,pos.x-work.position.x,work.size.width-(pos.x+size.width-work.position.x)]
+    const [pos,size,area]=await Promise.all([native.outerPosition(),native.outerSize(),dockArea()])
+    if(!area)return
+    const distances=[area.height-(pos.y+size.height-area.y),pos.y-area.y,pos.x-area.x,area.width-(pos.x+size.width-area.x)]
     const edge=distances.indexOf(Math.min(...distances))
     const horizontal=edge<2
-    const travel=horizontal?work.size.width:work.size.height
+    const travel=horizontal?area.width:area.height
     const extent=horizontal?size.width:size.height
     const inset=(theme.value.dockInset??16)*pixelRatio()
-    const along=horizontal?pos.x-work.position.x:pos.y-work.position.y
+    const along=horizontal?pos.x-area.x:pos.y-area.y
     const offset=Math.max(4,Math.min(96,(along-inset)/Math.max(1,travel-extent-2*inset)*100))
     await invoke('set_dock_position',{edge,offset,x:Math.round(pos.x),y:Math.round(pos.y)})
+    // Re-apply the saved anchor immediately: the primary uses its free x/y,
+    // secondary monitors snap to the saved per-monitor edge/offset.
+    placeDock=true
+    await applyNativeSize(true)
   }catch(e){error.value=String(e)}
 }
 function beginReorder(e:PointerEvent,item:DockItem){
@@ -532,6 +554,10 @@ onMounted(async()=>{
     },180)
   }))
   stops.push(await listen('desktop-dock-blur',()=>onWindowBlur()))
+  stops.push(await listen('display-config',()=>{
+    placeDock=true;forcePlace=true
+    void measureLimit().then(()=>{if(revealed)void resizeNativeDock(0)})
+  }))
   channel.onmessage=e=>{
     if(e.data?.themeChanged)void load(true)
     if(e.data?.themePreview){theme.value=e.data.themePreview;void nextTick(resizeNativeDock)}

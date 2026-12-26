@@ -1,13 +1,17 @@
 import {onMounted,onUnmounted,ref,watch,type Ref} from 'vue'
+import {scopedStorageGet,scopedStorageKey,scopedStorageSet} from './monitorScope'
 
 type Point={x:number;y:number}
 type PositionMap=Record<string,Point>
 type Box={left:number;top:number;width:number;height:number}
-const key='xstar-desktop-positions-v1'
+// Each secondary desktop window stores its own icon grid; the primary window
+// keeps the historical unscoped key.
+const storageKey=()=>scopedStorageKey('xstar-desktop-positions-v1')
+const snapKey=()=>scopedStorageKey('xstar-snap')
 const clamp=(v:number,min:number,max:number)=>Math.max(min,Math.min(max,v))
 function load():PositionMap{
   try{
-    const raw=JSON.parse(localStorage.getItem(key)||'{}')
+    const raw=JSON.parse(scopedStorageGet(storageKey())||'{}')
     return Object.fromEntries(Object.entries<Point>(raw).filter(([,p])=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)))
   }catch{return {}}
 }
@@ -17,7 +21,7 @@ const nodes=()=>[...document.querySelectorAll<HTMLElement>('.desktop-entry')]
 const blocked=()=>[...document.querySelectorAll('#desk section,#clock time,#desk footer,.fallback')].filter(el=>getComputedStyle(el).visibility!=='hidden').map(bounds)
 
 export function useIconLayout(entries:Ref<{id:string}[]>,notify:(text:string)=>void){
-  const selected=ref(new Set<string>()),snap=ref(localStorage.getItem('xstar-snap')!=='off')
+  const selected=ref(new Set<string>()),snap=ref(scopedStorageGet(snapKey())!=='off')
   const positions=ref(load()),marquee=ref<Box>(),dragging=ref(false)
   const pending=ref<PositionMap>({})
   let anchor='',down:Point|undefined,source='',original:PositionMap={},baseline=new Set<string>(),collapse=false
@@ -27,9 +31,9 @@ export function useIconLayout(entries:Ref<{id:string}[]>,notify:(text:string)=>v
     const p=positionsKey(id)
     if(p)return {position:'fixed' as const,left:`clamp(4px,${p.x}px,100vw - 90px)`,top:`clamp(4px,${p.y}px,100vh - 94px)`,zIndex:dragging.value&&selected.value.has(id)?'6':'2'}
   }
-  function save(){localStorage.setItem(key,JSON.stringify(positions.value))}
+  function save(){scopedStorageSet(storageKey(),JSON.stringify(positions.value))}
   function reset(){positions.value={};save()}
-  function toggleSnap(){snap.value=!snap.value;localStorage.setItem('xstar-snap',snap.value?'on':'off')}
+  function toggleSnap(){snap.value=!snap.value;scopedStorageSet(snapKey(),snap.value?'on':'off')}
   function select(id:string,add=false,range=false){
     const list=entries.value.map(v=>v.id)
     const start=list.indexOf(anchor),end=list.indexOf(id)

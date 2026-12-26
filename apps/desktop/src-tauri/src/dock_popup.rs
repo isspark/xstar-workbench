@@ -51,7 +51,7 @@ fn ensure_window(app: &AppHandle) -> R<()> {
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("dock-popup.html".into()))
-        .additional_browser_args(crate::BROWSER_ARGS)
+        .additional_browser_args(crate::browser_args())
         .title("XStar · 应用消息")
         .decorations(false)
         .shadow(false)
@@ -205,19 +205,24 @@ pub fn dock_popup_layout(
     let owner_window = owner
         .as_deref()
         .and_then(|label| app.get_webview_window(label));
+    // The popup belongs to the Dock that opened it: resolve the owner's
+    // monitor from its label instead of assuming the primary display.
     let monitor = owner_window
         .as_ref()
-        .and_then(|window| {
-            window
-                .current_monitor()
-                .ok()
-                .flatten()
-                .or_else(|| window.primary_monitor().ok().flatten())
-        })
-        .or_else(|| window.current_monitor().ok().flatten())
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let (x, y) = if let Some(monitor) = monitor {
-        let (area_x, area_y, area_w, area_h) = crate::native_taskbar::monitor_area(&monitor);
+        .and_then(crate::displays::monitor_for_window)
+        .or_else(|| crate::displays::monitor_for_window(&window))
+        .or_else(|| crate::displays::primary(&app));
+    let target_fullscreen = monitor
+        .as_ref()
+        .is_some_and(crate::bar::foreground_fullscreen_on)
+        || (monitor.is_none() && crate::bar::foreground_fullscreen_for(&window));
+    if target_fullscreen {
+        hide_window(&app);
+        return Ok(false);
+    }
+    let (x, y) = if let Some(monitor) = monitor.as_ref() {
+        let (area_x, area_y, area_w, area_h) =
+            (monitor.work_x, monitor.work_y, monitor.work_w, monitor.work_h);
         let gap = (10.0 * scale).round() as i32;
         let space_above = anchor.y - area_y;
         let space_below = area_y + area_h - (anchor.y + anchor.height);
@@ -262,17 +267,25 @@ pub fn dock_popup_layout(
         };
         let hwnd_handle = window.hwnd().map_err(|e| e.to_string())?;
         let hwnd_raw = hwnd_handle.0 as isize;
-        let ok = SetWindowPos(
-            hwnd_handle.0 as _,
-            HWND_TOPMOST,
-            x,
-            y,
-            physical_w,
-            physical_h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        if ok == 0 {
-            return Err("无法定位消息弹框".into());
+        // Re-apply once: a cross-monitor move triggers Tao's DPI rescale, and
+        // the second call makes the target physical rectangle exact.
+        for _ in 0..2 {
+            let ok = SetWindowPos(
+                hwnd_handle.0 as _,
+                HWND_TOPMOST,
+                x,
+                y,
+                physical_w,
+                physical_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            if ok == 0 {
+                return Err("无法定位消息弹框".into());
+            }
+        }
+        if crate::bar::foreground_fullscreen_for(&window) {
+            hide_window(&app);
+            return Ok(false);
         }
         let owner_raw = owner_window
             .and_then(|window| window.hwnd().ok())

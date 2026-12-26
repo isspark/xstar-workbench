@@ -53,13 +53,14 @@ async function run(task: () => Promise<unknown>) {
 
 <template>
   <section
-    class="pomodoro-app pomodoro-card"
+    class="pomodoro-app pomodoro-card desk-card-scale"
     :class="{quiet: props.quiet}"
     data-card="pomodoro"
     data-title="番茄时钟"
     :data-phase="phase"
     aria-label="番茄时钟桌面卡片"
   >
+    <div class="card-fill">
     <h3>
       <Timer aria-hidden="true"/>
       <span>番茄时钟</span>
@@ -98,5 +99,6 @@ async function run(task: () => Promise<unknown>) {
       </div>
     </div>
     <button type="button" class="card-grip" aria-label="调整番茄时钟卡片大小" title="拖动调整卡片大小"/>
+    </div>
   </section>
 </template>

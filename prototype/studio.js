@@ -1,4 +1,5 @@
 const workshop=$('#workshop'),screenEl=$('#screen'),stage=$('#stage')
+const cardsLayer=new URLSearchParams(location.search).get('layer')==='cards'
 themes.push('霓虹粉','日珊瑚');colors.push('#ff82d3','#ff9186');layouts.push('磁贴','自由画布');styles.push('赛博霓虹','液态玻璃','极简墨色','机械仪表','未来 HUD')
 const materialProfiles=[
  [48,30,22,22,20],[96,0,3,85,8],[96,14,30,14,16],[80,13,5,80,48],
@@ -12,10 +13,63 @@ const fields={
  wallpaperInterval:['切换时间',3,3600,'秒'],iconRadius:['图标圆角',0,50,'%'],iconInnerSize:['内层大小',50,100,'%'],iconInnerRadius:['内层圆角',0,50,'%'],iconArtRadius:['图片圆角',0,50,'%']
 }
 const dockDefaults={dock:0,dockDirection:0,dockLogo:0,dockSize:37,dockOpacity:48,dockBlur:20,dockBorder:30,dockShadow:20,dockGap:6,dockRadius:20,dockInset:16,dockOffset:50}
-const trayDockDefaults={trayDockEdge:0,trayDockStyle:0,trayDockColor:'#b9a8ff',trayDockSize:36,trayDockOpacity:92,trayDockBlur:24,trayDockRadius:20,trayDockBorder:20,trayDockShadow:36,trayDockGap:4,trayDockOffset:100,trayDockInset:12}
-const wallpaperDefaults={wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',photoName:''}
+const trayDockDefaults={trayDockEdge:0,trayDockStyle:0,trayDockColor:'#b9a8ff',trayDockSize:36,trayDockOpacity:92,trayDockBlur:24,trayDockRadius:20,trayDockBorder:20,trayDockShadow:36,trayDockGap:4,trayDockOffset:100,trayDockInset:12,trayDockOrder:['panel','tray','music','clock','bell']}
+const wallpaperDefaults={wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',photoName:'',wallpaperScope:0,monitorWallpapers:{}}
+const wallpaperFieldDefaults={wall:0,photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperInterval:12,wallpaperOrder:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',photoFit:0,tint:0,dim:0,motion:0}
+const wallpaperBundleKeys=Object.keys(wallpaperFieldDefaults)
 let wallpaperLibrary={singles:[],folders:[]},wallpaperLibraryRequest=0
 let engineLibrary={available:false,installDir:'',wallpapers:[],loading:false,error:''},engineLibraryRequest=0
+let monitorList=[],monitorListRequest=0,wallpaperMonitor=''
+function wallpaperFields(t){
+ if(!t||typeof t!=='object')return {...wallpaperFieldDefaults,wallpapers:[]}
+ const out={}
+ for(const key of wallpaperBundleKeys){const value=t[key];out[key]=value===undefined?wallpaperFieldDefaults[key]:value}
+ if(!Array.isArray(out.wallpapers))out.wallpapers=[]
+ return out
+}
+function cloneWallpaperFields(t){
+ const out=wallpaperFields(t)
+ out.wallpapers=(out.wallpapers||[]).map(item=>({...item}))
+ return out
+}
+function wallpaperOverride(t,key){
+ if(!t||Number(t.wallpaperScope)!==1||!key||!t.monitorWallpapers||typeof t.monitorWallpapers!=='object')return null
+ return t.monitorWallpapers[key]||null
+}
+function wallpaperBundleFor(t,key){return wallpaperOverride(t,key)||t}
+function selectedWallpaperMonitor(){
+ if(wallpaperMonitor)return wallpaperMonitor
+ const preferred=monitorList.find(m=>m.primary)||monitorList[0]
+ return preferred?.key||window.__xstarPrimaryMonitor||window.__xstarMonitorScope||''
+}
+function activeWallpaperBundle(t=draft){
+ if(!t)return t
+ if(Number(t.wallpaperScope)===1){
+  const override=wallpaperOverride(t,selectedWallpaperMonitor())
+  if(override)return override
+ }
+ return t
+}
+function themeWallpaperMonitorKey(t){
+ if(draft&&Number(draft.wallpaperScope)===1)return selectedWallpaperMonitor()
+ return window.__xstarMonitorScope||window.__xstarPrimaryMonitor||''
+}
+function refreshMonitorList(){
+ const invoke=window.__TAURI_INTERNALS__?.invoke
+ if(!invoke)return Promise.resolve(monitorList)
+ const request=++monitorListRequest
+ return Promise.resolve(invoke('display_list')).then(view=>{
+  if(request!==monitorListRequest)return monitorList
+  monitorList=(Array.isArray(view?.monitors)?view.monitors:[]).map(m=>({key:String(m?.key||''),name:String(m?.name||''),primary:!!m?.primary,width:Number(m?.width)||0,height:Number(m?.height)||0,scale:Number(m?.scale)||1})).filter(m=>m.key)
+  const preferred=monitorList.find(m=>m.primary)||monitorList[0]
+  if(preferred)window.__xstarPrimaryMonitor=preferred.key
+  if(!monitorList.some(m=>m.key===wallpaperMonitor))wallpaperMonitor=preferred?.key||''
+  if(typeof draft!=='undefined'&&draft){
+   if(typeof tab!=='undefined'&&tab===1)draw();else theme()
+  }else theme()
+  return monitorList
+ }).catch(()=>monitorList)
+}
 function refreshWallpaperLibrary(){
   const invoke=window.__TAURI_INTERNALS__?.invoke
   if(!invoke)return Promise.resolve(wallpaperLibrary)
@@ -119,9 +173,8 @@ function pickWallEffect(){
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
 function wallpaperKind(current){return current?(current.kind||'image'):'builtin'}
-function engineRendererUrl(current){
- const active=draft||s.theme
- const rendererFit=['cover','contain','stretch','contain'][active?.photoFit??0]||'cover'
+function engineRendererUrl(current,photoFit){
+ const rendererFit=['cover','contain','stretch','contain'][photoFit??0]||'cover'
  if(current.kind==='web')return `http://wallpaper.localhost/wallpaper-engine/renderer.html?type=web&fit=${rendererFit}&muted=true&src=${encodeURIComponent(current.src)}`
  const base=String(current.src||'').replace(/\/[^/]*$/,'')
  const entry=current.entry?`&src=${encodeURIComponent(current.entry)}`:''
@@ -153,7 +206,7 @@ function applyWallpaper(wall,t,current){
   else if(kind==='video'&&next.tagName==='VIDEO'){
    next.muted=true;next.loop=true;next.playsInline=true;next.autoplay=true;next.preload='auto';next.setAttribute('aria-hidden','true');next.src=current.src
   }else if(next.tagName==='IFRAME'){
-   next.setAttribute('aria-hidden','true');next.setAttribute('tabindex','-1');next.setAttribute('allow','autoplay');next.style.border='0';next.style.pointerEvents='none';next.src=engineRendererUrl(current,fit)
+   next.setAttribute('aria-hidden','true');next.setAttribute('tabindex','-1');next.setAttribute('allow','autoplay');next.style.border='0';next.style.pointerEvents='none';next.src=engineRendererUrl(current,t.photoFit??0)
   }
  }
  const motion=wall.querySelector('#motion')
@@ -219,19 +272,26 @@ function theme(){
  const vars={accent:t.color,opacity:t.opacity+'%',blur:t.blur+'px',radius:t.radius+'px',edge:t.border+'%',shade:t.shadow+'%',size:t.size+'px','icon-size':(t.size??37)+'px','icon-radius':(t.iconRadius??24)+'%','icon-inner-scale':(t.iconInnerSize??72)/100,'icon-inner-radius':(t.iconInnerRadius??50)+'%','icon-art-radius':(t.iconArtRadius??0)+'%','icon-bg-color':t.iconBgColor||'#ffffff',stroke:(t.stroke??1)+'px','dock-size':(t.dockSize??t.size)+'px','dock-opacity':(t.dockOpacity??t.opacity)+'%','dock-blur':(t.dockBlur??t.blur??20)+'px','dock-border':(t.dockBorder??t.border??30)+'%','dock-shadow':(t.dockShadow??t.shadow??20)+'%','dock-gap':(t.dockGap??6)+'px','dock-inset':(t.dockInset??16)+'px','dock-offset-pct':(t.dockOffset??50)+'%'}
  for(const [k,v] of Object.entries(vars))body.style.setProperty('--'+k,v)
  body.style.setProperty('--dock-fraction',(t.dockOffset??50)/100)
+  if(cardsLayer){
+   // The cards layer is transparent and never decodes wallpaper or motion.
+   clearInterval(wallpaperTimer);wallpaperTimer=0;wallpaperTimerKey=''
+   setMotion(0)
+  }else{
   const wall=$('#wall')
-  const wallpapers=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers:(t.photo?[{src:t.photo,name:'本地图片'}]:[])
+  const wp=wallpaperBundleFor(t,themeWallpaperMonitorKey(t))
+  const wallpapers=Array.isArray(wp.wallpapers)&&wp.wallpapers.length?wp.wallpapers:(wp.photo?[{src:wp.photo,name:'本地图片'}]:[])
   const current=wallpapers.length?wallpapers[wallpaperIndex%wallpapers.length]:null
-  try{applyWallpaper(wall,t,current)}
+  try{applyWallpaper(wall,wp,current)}
   catch(error){
    console.warn('XStar: wallpaper could not be applied',error)
    wallPending=null;wallPendingKey=''
   }
-  const timerKey=JSON.stringify([wallpapers.map(v=>v.src),t.wallpaperMode,t.wallpaperInterval,t.wallpaperOrder])
-  if(timerKey!==wallpaperTimerKey){clearInterval(wallpaperTimer);wallpaperTimerKey=timerKey;wallpaperIndex=0;if(wallpapers.length>1&&t.wallpaperMode===1)wallpaperTimer=window.setInterval(()=>{wallpaperIndex=t.wallpaperOrder===1?Math.floor(Math.random()*wallpapers.length):(wallpaperIndex+1)%wallpapers.length;wallAutoSwitch=true;try{theme()}finally{wallAutoSwitch=false}},Math.max(3,t.wallpaperInterval||12)*1000)}
- wall.style.filter=`${filters[t.tint]==='none'?'':filters[t.tint]} brightness(${100-t.dim}%)`
- wall.dataset.motion=t.motion
-  setMotion(t.motion)
+  const timerKey=JSON.stringify([wallpapers.map(v=>v.src),wp.wallpaperMode,wp.wallpaperInterval,wp.wallpaperOrder])
+  if(timerKey!==wallpaperTimerKey){clearInterval(wallpaperTimer);wallpaperTimerKey=timerKey;wallpaperIndex=0;if(wallpapers.length>1&&wp.wallpaperMode===1)wallpaperTimer=window.setInterval(()=>{wallpaperIndex=wp.wallpaperOrder===1?Math.floor(Math.random()*wallpapers.length):(wallpaperIndex+1)%wallpapers.length;wallAutoSwitch=true;try{theme()}finally{wallAutoSwitch=false}},Math.max(3,wp.wallpaperInterval||12)*1000)}
+ wall.style.filter=`${filters[wp.tint]==='none'?'':filters[wp.tint]} brightness(${100-wp.dim}%)`
+ wall.dataset.motion=wp.motion
+  setMotion(wp.motion)
+  }
   if($('#clock'))place(t)
   if(document.body.classList.contains('editing'))window.dispatchEvent(new CustomEvent('xstar-theme-preview',{detail:t}))
 }
@@ -246,8 +306,16 @@ function blocks(){
  })
 }
 const blockName=(el,i)=>el.dataset.title||widgets[i]||'应用分组'
-const frameKey=(t,el)=>`${t.layout}:${el.dataset.card||el.id||el.dataset.index}`
+const frameKey=(t,el)=>`${t.layout}${window.__xstarMonitorScope?`@${window.__xstarMonitorScope}`:''}:${el.dataset.card||el.id||el.dataset.index}`
 function position(t,i){return t.positions[i]||[20+((i-5)%4)*20,40+Math.floor((i-5)/4)*24,100]}
+const cardZoomBases={group:[300,250],monitor:[320,280],ai:[360,260],pomodoro:[440,300],fnmusic:[380,260]}
+function cardZoomFor(kind,w,h){
+ const base=cardZoomBases[kind]||[320,260]
+ const raw=Math.sqrt((Math.max(1,w)/base[0])*(Math.max(1,h)/base[1]))
+ const limit=Math.min(Math.max(1,w)/210,Math.max(1,h)/132)
+ return Math.round(Math.min(2.5,Math.max(.75,Math.min(raw,limit)))*100)/100
+}
+window.xstarCardZoom=cardZoomFor
 function place(t){
   const free=t.layout===4
  screenEl.classList.remove('moving');screenEl.classList.toggle('snap',snap)
@@ -260,7 +328,8 @@ function place(t){
    const [left,top,width,height,slotHeight]=frame
    const slot=el.nextElementSibling
    if(slot?.classList.contains('card-space'))slot.style.setProperty('--slot-height',(slotHeight||height)+'px')
-   el.style.cssText=`left:${left}%;top:${top}%;width:${width}px;height:${height}px;--frame-x:-${left}%;--frame-y:-${top}%;transform:translate(var(--frame-x),var(--frame-y))`
+   const kind=el.dataset.card?.startsWith('group-')?'group':(el.dataset.card||'')
+   el.style.cssText=`left:${left}%;top:${top}%;width:${width}px;height:${height}px;--card-zoom:${cardZoomFor(kind,width,height)};--frame-x:-${left}%;--frame-y:-${top}%;transform:translate(var(--frame-x),var(--frame-y))`
   }else el.style.cssText=free?`left:${x}%;top:${y}%;transform:translate(-${x}%,-${y}%) scale(${k/100});transform-origin:${x}% ${y}%`:''
  }
 }
@@ -270,13 +339,25 @@ function refresh(){
 }
 function remember(old){if(!equal(old,draft)){undo.push(old);if(undo.length>50)undo.shift();redo=[]}}
 function change(patch){
-  const old=draft,next={...draft,...patch}
+  const old=draft
+  const keys=Object.keys(patch)
+  if(draft&&Number(draft.wallpaperScope)===1&&keys.length&&keys.every(k=>wallpaperBundleKeys.includes(k))){
+   const key=selectedWallpaperMonitor()
+   if(key){
+    const base=draft.monitorWallpapers?.[key]||cloneWallpaperFields(draft)
+    const next={...draft,monitorWallpapers:{...(draft.monitorWallpapers||{}),[key]:{...base,...patch}}}
+    draft=next;remember(old);draw();return
+   }
+  }
+  const next={...draft,...patch}
   if(['trayDockEdge','trayDockOffset','trayDockInset'].some(k=>k in patch)){delete next.trayDockX;delete next.trayDockY;delete next.trayDockTopMode}
   draft=next;remember(old);draw()
 }
 function travel(from,to){if(!from.length)return;to.push(draft);draft=from.pop();draw()}
 function studio(startTab=0){
   dlg.close();window.xstarCardAlign?.end();draft=structuredClone(s.theme);undo=[];redo=[];mine=false;tab=startTab;before=drag=null;selected=blocks().find(([el])=>el.textContent)?.[1]??0
+ if(!wallpaperMonitor)wallpaperMonitor=selectedWallpaperMonitor()
+ void refreshMonitorList()
  foldState.clear();foldDefaults.clear();wallSourceView=''
  document.querySelectorAll('#desk button').forEach(b=>b.disabled=true)
  document.body.classList.add('editing');workshop.hidden=false
@@ -307,18 +388,23 @@ function fold(key,title,desc,body,iconName='sliders-horizontal',{open=true,value
  const isOpen=foldState.has(key)?foldState.get(key):open
  return `<section class="setting-card collapsible${isOpen?' open':''}"><button type="button" class="fold-head" data-do="fold:${key}" aria-expanded="${isOpen}"><span class="setting-icon">${icon(iconName)}</span><span class="fold-title"><b>${title}</b>${desc?`<small>${desc}</small>`:''}</span><span class="fold-meta">${value?`<span class="fold-value" title="${esc(value)}">${esc(value)}</span>`:''}${icon('chevron-down')}</span></button>${isOpen?`<div class="setting-body">${body}</div>`:''}</section>`
 }
+function fieldValue(key){
+ if(typeof draft!=='undefined'&&draft&&Number(draft.wallpaperScope)===1&&wallpaperBundleKeys.includes(key))return activeWallpaperBundle(draft)[key]
+ return draft?.[key]
+}
 function selectField(key,arr,label='',current){
- const value=current??draft[key]
+ const value=current??fieldValue(key)
  return `<label class="select-field">${label?`<span>${esc(label)}</span>`:''}<select data-select="${key}" aria-label="${esc(label||key)}">${arr.map((item,i)=>{const [text,val]=Array.isArray(item)?item:[item,i];return `<option value="${val}"${val===value?' selected':''}>${esc(text)}</option>`}).join('')}</select>${icon('chevron-down')}</label>`
 }
 const thumbSrc=(src,width=360)=>/^https?:/i.test(src)?`${src}${src.includes('?')?'&':'?'}thumb=1&w=${width}`:src
 function thumbnail(t){
- const first=Array.isArray(t.wallpapers)&&t.wallpapers.length?t.wallpapers[0]:null
- const local=first?(first.preview||((first.kind??'image')==='image'?first.src:''))||proof(t.wall):t.photo
- const fit=t.photo||first?photoModes[t.photoFit??1][1]:'cover'
- return `<img loading="lazy" decoding="async" style="filter:${filters[t.tint]};object-fit:${fit}" alt="" src="${local?thumbSrc(local):proof(t.wall)}">`
+ const wp=Number(t.wallpaperScope)===1?(Object.values(t.monitorWallpapers||{})[0]||t):t
+ const first=Array.isArray(wp.wallpapers)&&wp.wallpapers.length?wp.wallpapers[0]:null
+ const local=first?(first.preview||((first.kind??'image')==='image'?first.src:''))||proof(wp.wall):wp.photo
+ const fit=wp.photo||first?photoModes[wp.photoFit??1][1]:'cover'
+ return `<img loading="lazy" decoding="async" style="filter:${filters[wp.tint]};object-fit:${fit}" alt="" src="${local?thumbSrc(local):proof(wp.wall)}">`
 }
-function range(key,label){let [text,min,max,unit]=fields[key],v=key==='scale'?draft.positions[selected][2]:draft[key];label=label||text;return `<label class="slider">${label}<input aria-label="${label}" data-val="${key}" type="range" min="${min}" max="${max}" value="${v}"><span>${v}${unit}</span></label>`}
+function range(key,label){let [text,min,max,unit]=fields[key],v=key==='scale'?draft.positions[selected][2]:fieldValue(key);label=label||text;return `<label class="slider">${label}<input aria-label="${label}" data-val="${key}" type="range" min="${min}" max="${max}" value="${v}"><span>${v}${unit}</span></label>`}
 function panel(){
  const t=draft
  const shapedIcon=t.icons===2||t.icons===3||t.icons===4,layeredIcon=t.icons===5,tileIcon=shapedIcon||layeredIcon,iconBg=t.iconBg??0
@@ -338,55 +424,61 @@ function panel(){
    fold('appearance-icons','应用图标','调整形状、尺寸、圆角与背景。',iconBody,'layers',{open:false,value:`${activeIcon[0]} · ${t.size}px`})
  }
  if(tab===1){
-  const local=Array.isArray(t.wallpapers)?t.wallpapers:[]
-  const source=wallpaperSourceOf(t)
+  const wp=activeWallpaperBundle(t)
+  const perMonitor=Number(t.wallpaperScope)===1
+  const selectedKey=selectedWallpaperMonitor()
+  const local=Array.isArray(wp.wallpapers)?wp.wallpapers:[]
+  const source=wallpaperSourceOf(wp)
   const singles=wallpaperLibrary.singles||[]
   const folders=wallpaperLibrary.folders||[]
   const engines=engineLibrary.wallpapers||[]
   const engineKinds={scene:'场景',video:'视频',web:'网页',image:'图片'}
-  const single=!local.length&&t.photo?{src:t.photo,name:t.photoName||'本地图片',single:true}:null
+  const single=!local.length&&wp.photo?{src:wp.photo,name:wp.photoName||'本地图片',single:true}:null
   const entries=local.length?local.map((v,i)=>({...v,index:i})):single?[{...single,index:0}]:[]
   const currentIndex=local.length?wallpaperIndex%local.length:0
   const fromLibrary=source==='single'||source==='folder'||source==='engine'
   const currentFirst=local[0]
-  const sourceCover=t.photo||(currentFirst?(currentFirst.preview||((currentFirst.kind??'image')==='image'?currentFirst.src:'')):'')||proof(t.wall)
-  const engineItem=source==='engine'?engineBy(t.wallpaperSourceId):null
-  const sourceKind=source==='builtin'?`内置壁纸 · ${wallNames[t.wall]||''}`:source==='folder'?`文件夹 · ${local.length} 张`:source==='single'?'单张壁纸':source==='engine'?`${engineKinds[engineItem?.kind]||'壁纸'} · Wallpaper Engine`:'本地图片'
+  const sourceCover=wp.photo||(currentFirst?(currentFirst.preview||((currentFirst.kind??'image')==='image'?currentFirst.src:'')):'')||proof(wp.wall)
+  const engineItem=source==='engine'?engineBy(wp.wallpaperSourceId):null
+  const sourceKind=source==='builtin'?`内置壁纸 · ${wallNames[wp.wall]||''}`:source==='folder'?`文件夹 · ${local.length} 张`:source==='single'?'单张壁纸':source==='engine'?`${engineKinds[engineItem?.kind]||'壁纸'} · Wallpaper Engine`:'本地图片'
   const sourceView=wallSourceView||(source==='engine'?'engine':source==='folder'?'folder':source==='single'?'single':'builtin')
-  const builtinGrid=`<div class="wall-grid builtin">${wallNames.map((name,i)=>`<button type="button" class="wall-tile${source==='builtin'&&t.wall===i?' active':''}" data-do="wall:${i}" aria-pressed="${source==='builtin'&&t.wall===i}" title="${esc(name)}"><img src="${proof(i)}" alt=""><span>${esc(name)}</span></button>`).join('')}</div>`
+  const builtinGrid=`<div class="wall-grid builtin">${wallNames.map((name,i)=>`<button type="button" class="wall-tile${source==='builtin'&&wp.wall===i?' active':''}" data-do="wall:${i}" aria-pressed="${source==='builtin'&&wp.wall===i}" title="${esc(name)}"><img src="${proof(i)}" alt=""><span>${esc(name)}</span></button>`).join('')}</div>`
   const folderGrid=folders.length?`<div class="wall-folder-grid">${folders.map(folder=>{
    const cover=folder.items[0]?.src
-   const active=source==='folder'&&t.wallpaperSourceId===folder.id
+   const active=source==='folder'&&wp.wallpaperSourceId===folder.id
    return `<button type="button" class="wall-folder-card${active?' active':''}" data-do="wallFolder:${esc(folder.id)}" aria-pressed="${active}" title="${esc(folder.path||folder.name)}"><span class="wall-folder-cover">${cover?`<img src="${esc(thumbSrc(cover))}" alt="" loading="lazy" decoding="async" draggable="false">`:icon('folder')}<span class="wall-count">${folder.items.length}</span></span><span class="wall-folder-name">${esc(folder.name)}</span><small>${folder.missing?'文件夹不可用':`${folder.items.length} 张图片 · 自动轮播`}</small></button>`
   }).join('')}</div>`:'<div class="wall-empty-note">还没有添加文件夹，可在「壁纸管理」中添加。</div>'
   const singleGrid=singles.length?`<div class="wall-grid">${singles.map(item=>{
-   const active=source==='single'&&t.wallpaperSourceId===item.id
+   const active=source==='single'&&wp.wallpaperSourceId===item.id
    return `<button type="button" class="wall-tile${active?' active':''}" data-do="wallSingle:${esc(item.id)}" aria-pressed="${active}" title="${esc(item.path||item.name)}"><img src="${esc(thumbSrc(item.src))}" alt="" loading="lazy" decoding="async" fetchpriority="low" draggable="false"><span>${esc(item.name)}</span></button>`
   }).join('')}</div>`:'<div class="wall-empty-note">还没有单独壁纸，可在「壁纸管理」中添加。</div>'
   const engineGrid=engines.length?`<div class="wall-grid">${engines.map(item=>{
-   const active=source==='engine'&&t.wallpaperSourceId===item.id
+   const active=source==='engine'&&wp.wallpaperSourceId===item.id
    const cover=item.preview||((item.kind==='image')?item.src:'')
    return `<button type="button" class="wall-tile engine${active?' active':''}" data-do="wallEngine:${esc(item.id)}" aria-pressed="${active}" title="${esc(item.path||item.title)}"><span class="wall-kind">${engineKinds[item.kind]||esc(item.kind)}</span>${cover?`<img src="${esc(thumbSrc(cover))}" alt="" loading="lazy" decoding="async" draggable="false">`:icon('image')}<span>${esc(item.title)}</span></button>`
   }).join('')}</div>`:`<div class="wall-empty-note">${engineLibrary.loading?'正在扫描 Wallpaper Engine 壁纸…':engineLibrary.error?`扫描失败：${esc(engineLibrary.error)}`:'未检测到 Wallpaper Engine 壁纸。请确认已安装 Wallpaper Engine，并在 Steam 创意工坊订阅或下载了壁纸。'}</div>`
-  const queue=entries.length?`<div class="wall-queue">${entries.map(v=>{const cover=v.preview||((v.kind??'image')==='image'?v.src:'');return `<div class="wall-item${v.index===currentIndex?' active':''}"><img src="${esc(cover?thumbSrc(cover):proof(t.wall))}" alt="" loading="lazy" decoding="async" draggable="false"><span title="${esc(v.name||'图片')}">${esc(v.name||'图片')}</span>${entries.length>1?`<button type="button" data-do="wallPick:${v.index}" aria-label="预览 ${esc(v.name||'图片')}" title="设为当前显示">${icon('eye')}</button>`:''}${fromLibrary?'':`<button type="button" data-do="${v.single?'wallRemoveSingle':'wallRemove:'+v.index}" aria-label="移除图片" title="移除">${icon('x')}</button>`}</div>`}).join('')}</div>`:''
+  const queue=entries.length?`<div class="wall-queue">${entries.map(v=>{const cover=v.preview||((v.kind??'image')==='image'?v.src:'');return `<div class="wall-item${v.index===currentIndex?' active':''}"><img src="${esc(cover?thumbSrc(cover):proof(wp.wall))}" alt="" loading="lazy" decoding="async" draggable="false"><span title="${esc(v.name||'图片')}">${esc(v.name||'图片')}</span>${entries.length>1?`<button type="button" data-do="wallPick:${v.index}" aria-label="预览 ${esc(v.name||'图片')}" title="设为当前显示">${icon('eye')}</button>`:''}${fromLibrary?'':`<button type="button" data-do="${v.single?'wallRemoveSingle':'wallRemove:'+v.index}" aria-label="移除图片" title="移除">${icon('x')}</button>`}</div>`}).join('')}</div>`:''
   const sourceTabs=`<div class="source-tabs" role="tablist" aria-label="壁纸来源分类">${[['builtin','内置','image',wallNames.length],['folder','文件夹','folder',folders.length],['single','我的','image-plus',singles.length],['engine','WE','layers',engines.length]].map(([id,label,ic,count])=>`<button type="button" class="${sourceView===id?'active':''}" data-do="wallSource:${id}" role="tab" aria-selected="${sourceView===id}">${icon(ic)}${label}<span class="tab-count">${count}</span></button>`).join('')}</div>`
   const sourcePanel=sourceView==='builtin'?builtinGrid:sourceView==='folder'?folderGrid:sourceView==='engine'?engineGrid:singleGrid
-  const sourceBody=`<div class="source-current"><span class="source-thumb"><img src="${esc(thumbSrc(sourceCover))}" alt="" loading="lazy" decoding="async" style="filter:${filters[t.tint]}"></span><div><b>${esc(wallpaperSourceLabel(t))}</b><small>${sourceKind}</small></div><button type="button" class="wall-link-btn" data-do="openWallpapers">${icon('image-plus')}壁纸管理</button><button type="button" class="wall-refresh-btn" data-do="refreshWalls" title="刷新壁纸库" aria-label="刷新壁纸库">${icon('refresh-cw')}</button></div>${sourceTabs}<div class="source-panel">${sourcePanel}</div>`
+  const sourceBody=`<div class="source-current"><span class="source-thumb"><img src="${esc(thumbSrc(sourceCover))}" alt="" loading="lazy" decoding="async" style="filter:${filters[wp.tint]}"></span><div><b>${esc(wallpaperSourceLabel(wp))}</b><small>${sourceKind}</small></div><button type="button" class="wall-link-btn" data-do="openWallpapers">${icon('image-plus')}壁纸管理</button><button type="button" class="wall-refresh-btn" data-do="refreshWalls" title="刷新壁纸库" aria-label="刷新壁纸库">${icon('refresh-cw')}</button></div>${sourceTabs}<div class="source-panel">${sourcePanel}</div>`
   const displayBlocks=[]
-  if(t.photo||local.length){
+  if(wp.photo||local.length){
    const cols=[selectField('photoFit',photoModes.map(m=>m[0]),'图片显示方式')]
    if(local.length>1)cols.push(selectField('wallpaperMode',['单张显示','自动轮播'],'轮播方式'))
    displayBlocks.push(`<div class="field-grid">${cols.join('')}</div>`)
-   if(local.length>1&&t.wallpaperMode===1){
+   if(local.length>1&&wp.wallpaperMode===1){
     displayBlocks.push(`<div class="field-grid">${selectField('wallpaperOrder',['按顺序','随机播放'],'播放顺序')}</div>`)
     displayBlocks.push(`<div class="slider-grid single">${range('wallpaperInterval')}</div>`)
    }
-   displayBlocks.push(`<p class="field-help">${photoModes[t.photoFit??1][2]}</p>`)
+   displayBlocks.push(`<p class="field-help">${photoModes[wp.photoFit??1][2]}</p>`)
   }
   const motionLabels=['静止','星尘','光晕'],tintLabels=['原图','冰蓝','松石','琥珀','灰度']
-  const motionBody=`<div class="field-grid">${selectField('motion',motionLabels,'动态效果')}${selectField('tint',tintLabels,'壁纸着色')}</div><p class="field-help">${['关闭动态效果，只保留静态壁纸。','微光星尘缓慢漂浮、明灭。','柔和光晕缓慢游走，随主题色变化。'][t.motion]||''}</p><div class="slider-grid single">${range('dim')}</div>`
-  const effectSummary=`${motionLabels[t.motion]||'静止'} · ${tintLabels[t.tint]||'原图'}${t.dim?` · 压暗 ${t.dim}%`:''}`
-  return panelIntro('壁纸与氛围','选择壁纸来源，按需调整显示方式、轮播和动态效果。')+
+  const motionBody=`<div class="field-grid">${selectField('motion',motionLabels,'动态效果')}${selectField('tint',tintLabels,'壁纸着色')}</div><p class="field-help">${['关闭动态效果，只保留静态壁纸。','微光星尘缓慢漂浮、明灭。','柔和光晕缓慢游走，随主题色变化。'][wp.motion]||''}</p><div class="slider-grid single">${range('dim')}</div>`
+  const effectSummary=`${motionLabels[wp.motion]||'静止'} · ${tintLabels[wp.tint]||'原图'}${wp.dim?` · 压暗 ${wp.dim}%`:''}`
+  const monitorButtons=monitorList.length?`<div class="picks wrap wall-monitor-picks" role="group" aria-label="选择要设置的屏幕">${monitorList.map((m,i)=>{const label=`${m.name||m.key}${m.primary?' · 主屏':''}`;return control('wallMonitor:'+i,esc(label),m.key===selectedKey,`${m.width}×${m.height} · ${Math.round(m.scale*100)}%`)}).join('')}</div>`:'<div class="wall-empty-note">未读取到显示器列表，暂时使用共享壁纸设置。</div>'
+  const scopeBody=`<div class="picks" role="group" aria-label="壁纸应用范围">${control('wallScope:0','所有屏幕共享',!perMonitor)}${control('wallScope:1','每个屏幕独立',perMonitor)}</div>${perMonitor?monitorButtons+`<p class="field-help">${selectedKey?'下方设置仅作用于所选屏幕；应用主题后将为每块屏幕保存各自的壁纸。':'正在等待显示器信息…'}</p>`:'<p class="field-help">所有屏幕使用同一张壁纸与轮播设置；切换到独立后可分别为每块屏幕选择壁纸。</p>'}`
+  return panelIntro('壁纸与氛围','为所有屏幕或每块屏幕选择壁纸来源，按需调整显示方式、轮播和动态效果。')+
+   card('壁纸应用屏幕',perMonitor?'每块屏幕可使用独立壁纸，下方设置仅修改所选屏幕。':'所有屏幕共享当前壁纸设置。',scopeBody,'monitor')+
    card('壁纸来源','',sourceBody,'image')+
    (entries.length?fold('wall-current','当前壁纸',`共 ${entries.length} 张${fromLibrary?' · 来自壁纸管理':' · 本地图片'}`,queue,'eye',{open:entries.length<=4,value:`${entries.length} 张`}):'')+
    (displayBlocks.length?card('显示与轮播','',displayBlocks.join(''),'image'):'')+
@@ -479,16 +571,30 @@ function run(cmd){
  case 'defaults':return change({...material(draft.style),size:37,stroke:1})
  case 'dockReset':return change({dockDirection:1,dockLogo:dockDefaults.dockLogo,dockSize:dockDefaults.dockSize,dockOpacity:dockDefaults.dockOpacity,dockBlur:material(draft.style).blur,dockBorder:material(draft.style).border,dockShadow:material(draft.style).shadow,dockGap:dockDefaults.dockGap,dockRadius:dockDefaults.dockRadius})
  case 'trayDockReset':return change({...trayDockDefaults})
-  case 'tab':tab=i;$('#params').scrollTop=0;if(tab===1)void refreshWallpaperLibrary();break
+  case 'tab':tab=i;$('#params').scrollTop=0;if(tab===1){void refreshWallpaperLibrary();void refreshMonitorList()}break
   case 'fold':{const current=foldState.has(index)?foldState.get(index):(foldDefaults.get(index)??true);foldState.set(index,!current);break}
  case 'mine':case 'sets':mine=key==='mine';$('#gallery').scrollTop=0;break
  case 'choose':return change((mine?s.saved:sets)[i])
  case 'style':return change({style:i,...material(i)})
  case 'color':return change({color:colors[i]})
+  case 'wallScope':{
+   if(i===1){
+    const base=wallpaperFields(draft)
+    const monitors={...(draft.monitorWallpapers&&typeof draft.monitorWallpapers==='object'?draft.monitorWallpapers:{})}
+    for(const m of monitorList)if(!monitors[m.key])monitors[m.key]=cloneWallpaperFields(base)
+    const selected=selectedWallpaperMonitor()
+    if(selected&&!monitors[selected])monitors[selected]=cloneWallpaperFields(base)
+    if(selected)wallpaperMonitor=selected
+    return change({wallpaperScope:1,monitorWallpapers:monitors})
+   }
+   return change({wallpaperScope:0})
+  }
+  case 'wallMonitor':{const monitor=monitorList[i];if(monitor){wallpaperMonitor=monitor.key;wallpaperIndex=0}break}
   case 'wallSource':wallSourceView=index;if(index==='engine')void refreshEngineLibrary();break
   case 'wall':wallSourceView='';return change({wall:i,photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:'',tint:0})
   case 'wallEngine':{
    const item=libraryEngine(index);if(!item)break
+   const wb=activeWallpaperBundle(draft)
    let list
    if(item.kind==='image'&&item.slides.length>1){
     list=item.slides.map((src,i)=>({name:`${item.title} ${i+1}`,src,preview:src,kind:'image',weId:item.id}))
@@ -496,8 +602,8 @@ function run(cmd){
     list=[{name:item.title,src:item.src,preview:item.preview||(item.kind==='image'?item.src:''),kind:item.kind,weId:item.id,entry:item.entry}]
    }
    wallSourceView='';wallpaperIndex=0
-   const interval=item.slide_interval_ms?Math.max(3,Math.min(3600,Math.round(item.slide_interval_ms/1000))):(draft.wallpaperInterval||12)
-   return change({photo:'',photoName:'',wallpapers:list,wallpaperMode:list.length>1?1:0,wallpaperFolder:item.title.slice(0,260),wallpaperFolderId:'',wallpaperSource:'engine',wallpaperSourceId:item.id,wallpaperOrder:draft.wallpaperOrder??0,wallpaperInterval:interval,tint:0})
+   const interval=item.slide_interval_ms?Math.max(3,Math.min(3600,Math.round(item.slide_interval_ms/1000))):(wb.wallpaperInterval||12)
+   return change({photo:'',photoName:'',wallpapers:list,wallpaperMode:list.length>1?1:0,wallpaperFolder:item.title.slice(0,260),wallpaperFolderId:'',wallpaperSource:'engine',wallpaperSourceId:item.id,wallpaperOrder:wb.wallpaperOrder??0,wallpaperInterval:interval,tint:0})
   }
   case 'wallSingle':{
    const item=librarySingle(index);if(!item)break
@@ -506,15 +612,16 @@ function run(cmd){
   }
   case 'wallFolder':{
    const folder=libraryFolder(index);if(!folder)break
+   const wb=activeWallpaperBundle(draft)
    const list=folder.items.map(item=>({name:item.name,src:item.src}))
    wallSourceView='';wallpaperIndex=0
-   return change({photo:'',photoName:'',wallpapers:list,wallpaperMode:list.length>1?1:0,wallpaperFolder:folder.name,wallpaperFolderId:folder.id,wallpaperSource:'folder',wallpaperSourceId:folder.id,wallpaperOrder:draft.wallpaperOrder??0,wallpaperInterval:Math.max(3,Math.min(3600,draft.wallpaperInterval||12)),tint:0})
+   return change({photo:'',photoName:'',wallpapers:list,wallpaperMode:list.length>1?1:0,wallpaperFolder:folder.name,wallpaperFolderId:folder.id,wallpaperSource:'folder',wallpaperSourceId:folder.id,wallpaperOrder:wb.wallpaperOrder??0,wallpaperInterval:Math.max(3,Math.min(3600,wb.wallpaperInterval||12)),tint:0})
   }
   case 'refreshWalls':void refreshWallpaperLibrary();return
   case 'openWallpapers':if(typeof window.xstarOpenWallpaperManager==='function')window.xstarOpenWallpaperManager();else toast('请前往「设置 → 壁纸管理」');return
   case 'wallClear':return change({photo:'',photoName:'',wallpapers:[],wallpaperMode:0,wallpaperFolder:'',wallpaperFolderId:'',wallpaperSource:'builtin',wallpaperSourceId:''})
   case 'wallRemoveSingle':return change({photo:'',photoName:'',wallpaperMode:0,wallpaperSource:'builtin',wallpaperSourceId:''})
-  case 'wallRemove':{const list=[...(draft.wallpapers||[])];list.splice(i,1);wallpaperIndex=0;return change({wallpapers:list,wallpaperMode:list.length?draft.wallpaperMode:0,wallpaperFolder:list.length?draft.wallpaperFolder:'',wallpaperFolderId:list.length?draft.wallpaperFolderId:'',wallpaperSource:list.length?draft.wallpaperSource:'builtin',wallpaperSourceId:list.length?draft.wallpaperSourceId:'',photo:list.length?draft.photo:'',photoName:list.length?draft.photoName:''})}
+  case 'wallRemove':{const wb=activeWallpaperBundle(draft),list=[...(wb.wallpapers||[])];list.splice(i,1);wallpaperIndex=0;return change({wallpapers:list,wallpaperMode:list.length?wb.wallpaperMode:0,wallpaperFolder:list.length?wb.wallpaperFolder:'',wallpaperFolderId:list.length?wb.wallpaperFolderId:'',wallpaperSource:list.length?wb.wallpaperSource:'builtin',wallpaperSourceId:list.length?wb.wallpaperSourceId:'',photo:list.length?wb.photo:'',photoName:list.length?wb.photoName:''})}
   case 'wallPick':wallpaperIndex=i;break
  case 'import':return $('#uploadSet').click()
  case 'export':return exportTheme()
@@ -541,9 +648,14 @@ workshop.oninput=e=>{
  if(e.target.matches?.('select'))return
  const k=e.target.dataset.val;if(!k)return
   before??=draft;const textual=k==='color'||k==='iconBgColor'||k==='trayDockColor',value=textual?e.target.value:+e.target.value
- const next={...draft,[k]:value}
- if(['trayDockEdge','trayDockOffset','trayDockInset'].includes(k)){delete next.trayDockX;delete next.trayDockY;delete next.trayDockTopMode}
- draft=next
+ if(draft&&Number(draft.wallpaperScope)===1&&wallpaperBundleKeys.includes(k)&&selectedWallpaperMonitor()){
+  const key=selectedWallpaperMonitor(),base=draft.monitorWallpapers?.[key]||cloneWallpaperFields(draft)
+  draft={...draft,monitorWallpapers:{...(draft.monitorWallpapers||{}),[key]:{...base,[k]:value}}}
+ }else{
+  const next={...draft,[k]:value}
+  if(['trayDockEdge','trayDockOffset','trayDockInset'].includes(k)){delete next.trayDockX;delete next.trayDockY;delete next.trayDockTopMode}
+  draft=next
+ }
  const out=e.target.nextElementSibling;if(out)out.textContent=textual?value.toUpperCase():value+fields[k][3];if(k==='iconBgColor'||k==='trayDockColor')e.target.closest('.custom')?.style.setProperty('--swatch',value);refresh()
 }
 workshop.onchange=e=>{
@@ -564,7 +676,8 @@ stage.onpointerdown=e=>{
  if(draft){if(!screenEl.classList.contains('moving'))return}
  else if(!el.dataset.card||(!resize&&(!e.target.closest('h3')||e.target.closest('button'))))return
  e.preventDefault();stage.setPointerCapture(e.pointerId);selected=+el.dataset.index
- drag={el,x:e.clientX,y:e.clientY,old:draft||s.theme,box:measure(el),resize,pointer:e.pointerId}
+ const box=measure(el)
+ drag={el,x:e.clientX,y:e.clientY,old:draft||s.theme,box,resize,pointer:e.pointerId,grabX:e.clientX-box.x,grabY:e.clientY-box.y}
  if(draft)draw()
  else {window.xstarCardAlign?.begin(el);document.body.classList.add('adjusting');el.classList.add('dragging');el.dataset.dragging='true'}
 }
@@ -590,10 +703,17 @@ stage.onpointermove=e=>{
 }
 function finishDrag(e,cancel=false){
  if(!drag||drag.pointer!==e.pointerId)return
- const {el,old,next}=drag;drag=null;document.body.classList.remove('adjusting');el.classList.remove('dragging');delete el.dataset.dragging
+ const {el,old,next,resize,box,grabX,grabY}=drag;drag=null;document.body.classList.remove('adjusting');el.classList.remove('dragging');delete el.dataset.dragging
  if(!draft)window.xstarCardAlign?.end(el)
  if(draft){if(cancel)draft=old;else remember(old);draw()}
- else if(!cancel&&next)desktopChange(next);else theme()
+ else if(!cancel&&next){
+  const transfer=!resize&&cardsLayer&&window.xstarTransferCard
+  if(transfer){
+   const card=el.dataset.card||el.id||''
+   const payload={cardId:card,frameCard:el.dataset.card||el.id||null,grabX,grabY,width:box.w,height:box.h,slotHeight:box.slotHeight,sourceScale:window.devicePixelRatio||1}
+   Promise.resolve(window.xstarTransferCard(payload)).then(result=>{if(!result||!result.moved)desktopChange(next)}).catch(()=>desktopChange(next))
+  }else desktopChange(next)
+ }else theme()
 }
 stage.onpointercancel=e=>finishDrag(e,true)
 stage.onlostpointercapture=e=>finishDrag(e)
@@ -612,12 +732,35 @@ function validatePack(data){
   const dataImage=/^data:image\/(?:jpeg|png|webp|gif);base64,[a-z0-9+/]+=*$/i
   const libraryImage=/^http:\/\/wallpaper(?:-web)?\.localhost\/(?:(?:single\/[a-f0-9]{16,64}|folder\/[a-f0-9]{16,64}\/[A-Za-z0-9_-]+|we\/[a-f0-9]{16,64}\/[^\s"<>]+))$/
   const wallpaperImage=value=>dataImage.test(value)||libraryImage.test(value)
+  const wallpaperSources=['builtin','single','folder','engine','file','local']
+  const validateWallpaperBundle=raw=>{
+   if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error()
+   const bundle={...wallpaperFieldDefaults,...raw}
+   if(typeof bundle.photo!=='string'||(bundle.photo&&!dataImage.test(bundle.photo))||typeof bundle.photoName!=='string'||bundle.photoName.length>255)throw Error()
+   if(!Array.isArray(bundle.wallpapers)||bundle.wallpapers.length>300||!Number.isInteger(bundle.wallpaperInterval)||bundle.wallpaperInterval<3||bundle.wallpaperInterval>3600||typeof bundle.wallpaperFolder!=='string'||bundle.wallpaperFolder.length>260||typeof bundle.wallpaperFolderId!=='string'||bundle.wallpaperFolderId.length>128||typeof bundle.wallpaperSourceId!=='string'||bundle.wallpaperSourceId.length>128||bundle.wallpapers.some(v=>!v||typeof v.name!=='string'||v.name.length>255||!wallpaperImage(v.src)))throw Error()
+   if(!Object.prototype.hasOwnProperty.call(raw,'wallpaperSource'))bundle.wallpaperSource=bundle.photo?'local':bundle.wallpapers.length?(bundle.wallpaperFolderId?'folder':'file'):'builtin'
+   if(!wallpaperSources.includes(bundle.wallpaperSource))throw Error()
+   for(const [key,min,max] of [['wall',0,5],['tint',0,4],['motion',0,2],['dim',0,80],['photoFit',0,photoModes.length-1],['wallpaperMode',0,1],['wallpaperOrder',0,1]])if(!Number.isInteger(bundle[key])||bundle[key]<min||bundle[key]>max)throw Error()
+   return Object.fromEntries(wallpaperBundleKeys.map(key=>[key,bundle[key]]))
+  }
   if(data.version!==1||!t||typeof t.name!=='string'||!t.name.trim()||t.name.length>28||typeof t.color!=='string'||!/^#[\da-f]{6}$/i.test(t.color)||typeof t.photo!=='string'||(t.photo&&!dataImage.test(t.photo))||typeof t.photoName!=='string'||t.photoName.length>255)throw Error()
   if(!Array.isArray(t.wallpapers)||t.wallpapers.length>300||!Number.isInteger(t.wallpaperInterval)||t.wallpaperInterval<3||t.wallpaperInterval>3600||typeof t.wallpaperFolder!=='string'||t.wallpaperFolder.length>260||typeof t.wallpaperFolderId!=='string'||t.wallpaperFolderId.length>128||typeof t.wallpaperSourceId!=='string'||t.wallpaperSourceId.length>128||t.wallpapers.some(v=>!v||typeof v.name!=='string'||v.name.length>255||!wallpaperImage(v.src)))throw Error()
   const hasWallpaperSource=data.theme&&typeof data.theme==='object'&&Object.prototype.hasOwnProperty.call(data.theme,'wallpaperSource')
-  if(hasWallpaperSource&&!['builtin','single','folder','engine','file','local'].includes(t.wallpaperSource))throw Error()
+  if(hasWallpaperSource&&!wallpaperSources.includes(t.wallpaperSource))throw Error()
   if(!hasWallpaperSource)t.wallpaperSource=t.photo?'local':t.wallpapers.length?(t.wallpaperFolderId?'folder':'file'):'builtin'
- for(let [k,n] of Object.entries(limits))if(!Number.isInteger(t[k])||t[k]<0||t[k]>n)throw Error()
+  if(!Number.isInteger(t.wallpaperScope)||t.wallpaperScope<0||t.wallpaperScope>1)throw Error()
+  if(!t.monitorWallpapers||typeof t.monitorWallpapers!=='object'||Array.isArray(t.monitorWallpapers))throw Error()
+  const monitorEntries=Object.entries(t.monitorWallpapers)
+  if(monitorEntries.length>16)throw Error()
+  const monitorWallpapers={}
+  for(const [key,raw] of monitorEntries){
+   if(!/^m[0-9a-f]{2,16}(?:-\d{1,4})?$/.test(key))throw Error()
+   monitorWallpapers[key]=validateWallpaperBundle(raw)
+  }
+  t.monitorWallpapers=monitorWallpapers
+ const barSections=['panel','tray','music','clock','bell']
+if(!Array.isArray(t.trayDockOrder)||t.trayDockOrder.length!==barSections.length||new Set(t.trayDockOrder).size!==barSections.length||!t.trayDockOrder.every(v=>barSections.includes(v)))throw Error()
+for(let [k,n] of Object.entries(limits))if(!Number.isInteger(t[k])||t[k]<0||t[k]>n)throw Error()
  for(let [k,[,min,max]] of Object.entries(fields)){
   if(k==='scale')continue
   if(k==='dockOffset'||k==='trayDockOffset'||k==='trayDockInset'){
@@ -630,10 +773,10 @@ function validatePack(data){
  if(typeof t.trayDockColor!=='string'||!/^#[\da-f]{6}$/i.test(t.trayDockColor))throw Error()
  if(!t.frames||Array.isArray(t.frames)||typeof t.frames!=='object')throw Error()
  for(const [key,values] of Object.entries(t.frames)){
-  if(!/^[0-4]:[a-zA-Z0-9-]{1,60}$/.test(key)||!Array.isArray(values)||![4,5].includes(values.length)||!values.every((v,i)=>Number.isFinite(v)&&v>=0&&v<=(i<2?100:32768)))throw Error()
+  if(!/^[0-4](?:@[a-z0-9-]{1,24})?:[a-zA-Z0-9-]{1,60}$/.test(key)||!Array.isArray(values)||![4,5].includes(values.length)||!values.every((v,i)=>Number.isFinite(v)&&v>=0&&v<=(i<2?100:32768)))throw Error()
  }
  if(!Array.isArray(t.positions)||t.positions.length!==5||!t.positions.every(row=>Array.isArray(row)&&row.length===3&&row.every((v,j)=>Number.isFinite(v)&&(j===2?v>=70&&v<=125:v>=0&&v<=100))))throw Error()
-  const kept={...Object.fromEntries(Object.keys(sets[0]).map(k=>[k,t[k]])),wallpapers:t.wallpapers,wallpaperMode:t.wallpaperMode,wallpaperInterval:t.wallpaperInterval,wallpaperOrder:t.wallpaperOrder,wallpaperFolder:t.wallpaperFolder,wallpaperFolderId:t.wallpaperFolderId,wallpaperSource:t.wallpaperSource,wallpaperSourceId:t.wallpaperSourceId}
+  const kept={...Object.fromEntries(Object.keys(sets[0]).map(k=>[k,t[k]])),wallpapers:t.wallpapers,wallpaperMode:t.wallpaperMode,wallpaperInterval:t.wallpaperInterval,wallpaperOrder:t.wallpaperOrder,wallpaperFolder:t.wallpaperFolder,wallpaperFolderId:t.wallpaperFolderId,wallpaperSource:t.wallpaperSource,wallpaperSourceId:t.wallpaperSourceId,wallpaperScope:t.wallpaperScope,monitorWallpapers:t.monitorWallpapers}
   // The Dock's dragged position is not part of the style schema, but it must
   // survive a preview or an applied theme. Otherwise the next dock resize
   // falls back to the edge anchor and the dock jumps.
